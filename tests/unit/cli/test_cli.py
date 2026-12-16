@@ -1,9 +1,12 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 STUB_JSON = (
     '{"schema_version":1,"available":false,"checked":false,'
@@ -12,9 +15,15 @@ STUB_JSON = (
 
 
 def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(REPO_ROOT)
+    )
     return subprocess.run(
         [sys.executable, "-m", "content_id", *args],
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
