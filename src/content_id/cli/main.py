@@ -1,4 +1,4 @@
-"""Command-line interface for the Content ID stub."""
+"""Command-line interface for Content ID similarity checks."""
 
 from __future__ import annotations
 
@@ -10,13 +10,14 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
-from content_id.constants.cli import STUB_REASON
-from content_id.exceptions.cli import CliArgumentError
-from content_id.schemas.content_id.response import StubResponse
+from content_id.constants.cli import FFMPEG_UNAVAILABLE_REASON
+from content_id.exceptions.cli import CliArgumentError, MediaAnalysisError
+from content_id.schemas.content_id.response import CheckResponse
+from content_id.similarity import compare_video_files, resolve_ffmpeg
 
 
-def _stub_response() -> StubResponse:
-    """Return the honest stub response for an unconnected Content ID engine.
+def _unavailable_response() -> CheckResponse:
+    """Return the honest response when the media backend is unavailable.
 
     Returns:
         Response object matching schema version 1 of the CLI contract.
@@ -26,7 +27,18 @@ def _stub_response() -> StubResponse:
         "available": False,
         "checked": False,
         "similarity": None,
-        "reason": STUB_REASON,
+        "reason": FFMPEG_UNAVAILABLE_REASON,
+    }
+
+
+def _checked_response(similarity: float) -> CheckResponse:
+    """Return a successful comparison response."""
+    return {
+        "schema_version": 1,
+        "available": True,
+        "checked": True,
+        "similarity": similarity,
+        "reason": None,
     }
 
 
@@ -41,7 +53,7 @@ def _validate_path(label: str, raw_path: str) -> str | None:
     return None
 
 
-def _format_human(response: StubResponse) -> str:
+def _format_human(response: CheckResponse) -> str:
     similarity = "null" if response["similarity"] is None else str(response["similarity"])
     reason = "null" if response["reason"] is None else response["reason"]
     available = str(response["available"]).lower()
@@ -50,6 +62,14 @@ def _format_human(response: StubResponse) -> str:
         f"content-id: available={available} checked={checked} "
         f"similarity={similarity} reason={reason}"
     )
+
+
+def _emit(response: CheckResponse, *, json_output: bool) -> None:
+    """Print the response in the requested output format."""
+    if json_output:
+        print(json.dumps(response, separators=(",", ":")))
+    else:
+        print(_format_human(response))
 
 
 def _validate_args(args: argparse.Namespace) -> None:
@@ -73,11 +93,22 @@ def _run_check(args: argparse.Namespace) -> int:
             print(f"content-id: error: {message}", file=sys.stderr)
         return 2
 
-    response = _stub_response()
-    if args.json:
-        print(json.dumps(response, separators=(",", ":")))
-    else:
-        print(_format_human(response))
+    ffmpeg = resolve_ffmpeg()
+    if ffmpeg is None:
+        _emit(_unavailable_response(), json_output=args.json)
+        return 0
+
+    try:
+        similarity = compare_video_files(
+            Path(args.original),
+            Path(args.candidate),
+            ffmpeg_executable=ffmpeg,
+        )
+    except MediaAnalysisError as error:
+        print(f"content-id: error: {error}", file=sys.stderr)
+        return 1
+
+    _emit(_checked_response(similarity), json_output=args.json)
     return 0
 
 

@@ -2,4 +2,4 @@
 
 from __future__ import annotations
 
-STUB_REASON = "content_id_engine_not_connected"
+FFMPEG_UNAVAILABLE_REASON = "ffmpeg_not_available"

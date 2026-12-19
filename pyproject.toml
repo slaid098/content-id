@@ -8,7 +8,10 @@ version = "0.1.0"
 description = "Content ID uniqueness check CLI"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "imageio-ffmpeg>=0.5",
+    "numpy>=1.26",
+]
 
 [project.scripts]
 content-id = "content_id.cli:main"
@@ -47,6 +50,10 @@ warn_return_any = true
 warn_unused_configs = true
 pretty = true
 
+[[tool.mypy.overrides]]
+module = ["imageio_ffmpeg"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers -m 'not live and not e2e' --cov=content_id --cov-report=term-missing"
@@ -75,17 +82,17 @@ max_file_lines = 300
 function_length_limit = 50
 docstring_language = "en"
 
-# Заглушка CLI не читает настроек и не ведёт логов: pydantic-settings и loguru
-# появятся вместе с движком, чтобы не тащить неиспользуемые runtime-зависимости.
+# Движок не читает настроек и не ведёт логов: pydantic-settings и loguru не
+# подключаем, чтобы не тащить неиспользуемые runtime-зависимости.
 [[tool.audit.ignore]]
 check_id = "config_composition"
 path = "config/settings.py"
-reason = "заглушка не читает настроек; pydantic-settings подключим вместе с движком"
+reason = "движок не читает настроек; pydantic-settings не требуется"
 
 [[tool.audit.ignore]]
 check_id = "config_composition"
 path = "config/logger.py"
-reason = "заглушка не ведёт логов; loguru подключим вместе с движком"
+reason = "движок не ведёт логов; loguru не требуется"
 
 # stdout со строкой JSON/человекочитаемым ответом и stderr с ошибками — это
 # контракт CLI, а не логи; loguru сюда не подмешиваем.

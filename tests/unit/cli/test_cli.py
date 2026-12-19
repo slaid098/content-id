@@ -8,18 +8,24 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-STUB_JSON = (
+UNAVAILABLE_JSON = (
     '{"schema_version":1,"available":false,"checked":false,'
-    '"similarity":null,"reason":"content_id_engine_not_connected"}'
+    '"similarity":null,"reason":"ffmpeg_not_available"}'
 )
 
 
-def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _run_cli(
+    *args: str,
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     existing_pythonpath = env.get("PYTHONPATH")
     env["PYTHONPATH"] = (
         f"{REPO_ROOT}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(REPO_ROOT)
     )
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-m", "content_id", *args],
         cwd=cwd,
@@ -38,8 +44,9 @@ def _make_pair(tmp_path: Path) -> tuple[Path, Path]:
     return original, candidate
 
 
-def test_check_json_prints_exact_stub_and_exits_zero(tmp_path: Path) -> None:
+def test_check_without_media_backend_reports_unavailable_json(tmp_path: Path) -> None:
     original, candidate = _make_pair(tmp_path)
+    missing_ffmpeg = str(tmp_path / "missing-ffmpeg")
 
     result = _run_cli(
         "check",
@@ -48,24 +55,33 @@ def test_check_json_prints_exact_stub_and_exits_zero(tmp_path: Path) -> None:
         "--candidate",
         str(candidate),
         "--json",
+        extra_env={"IMAGEIO_FFMPEG_EXE": missing_ffmpeg},
     )
 
     assert result.returncode == 0
-    assert result.stdout == STUB_JSON + "\n"
+    assert result.stdout == UNAVAILABLE_JSON + "\n"
     assert result.stderr == ""
     assert json.loads(result.stdout) == {
         "schema_version": 1,
         "available": False,
         "checked": False,
         "similarity": None,
-        "reason": "content_id_engine_not_connected",
+        "reason": "ffmpeg_not_available",
     }
 
 
-def test_check_without_json_prints_human_readable_line(tmp_path: Path) -> None:
+def test_check_without_media_backend_prints_human_readable_line(tmp_path: Path) -> None:
     original, candidate = _make_pair(tmp_path)
+    missing_ffmpeg = str(tmp_path / "missing-ffmpeg")
 
-    result = _run_cli("check", "--original", str(original), "--candidate", str(candidate))
+    result = _run_cli(
+        "check",
+        "--original",
+        str(original),
+        "--candidate",
+        str(candidate),
+        extra_env={"IMAGEIO_FFMPEG_EXE": missing_ffmpeg},
+    )
 
     assert result.returncode == 0
     assert result.stderr == ""
@@ -75,7 +91,7 @@ def test_check_without_json_prints_human_readable_line(tmp_path: Path) -> None:
     assert "available=false" in lines[0]
     assert "checked=false" in lines[0]
     assert "similarity=null" in lines[0]
-    assert "reason=content_id_engine_not_connected" in lines[0]
+    assert "reason=ffmpeg_not_available" in lines[0]
     with pytest.raises(json.JSONDecodeError):
         json.loads(result.stdout)
 
@@ -87,6 +103,7 @@ def test_check_accepts_relative_paths_with_spaces_and_dashes(tmp_path: Path) -> 
     candidate = nested / "c-d.mp4"
     original.write_bytes(b"")
     candidate.write_bytes(b"")
+    missing_ffmpeg = str(tmp_path / "missing-ffmpeg")
 
     result = _run_cli(
         "check",
@@ -96,10 +113,11 @@ def test_check_accepts_relative_paths_with_spaces_and_dashes(tmp_path: Path) -> 
         "dir with space/c-d.mp4",
         "--json",
         cwd=tmp_path,
+        extra_env={"IMAGEIO_FFMPEG_EXE": missing_ffmpeg},
     )
 
     assert result.returncode == 0
-    assert result.stdout == STUB_JSON + "\n"
+    assert result.stdout == UNAVAILABLE_JSON + "\n"
     assert result.stderr == ""
 
 

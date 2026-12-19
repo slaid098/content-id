@@ -12,3 +12,7 @@ class CliArgumentError(Exception):
         """Initialize the error with user-facing messages."""
         self.messages = tuple(messages)
         super().__init__("; ".join(self.messages))
+
+
+class MediaAnalysisError(Exception):
+    """A media file cannot be decoded or analyzed by the comparison engine."""
