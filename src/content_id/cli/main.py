@@ -6,14 +6,16 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import cast
 
-STUB_REASON = "content_id_engine_not_connected"
+from content_id.constants.cli import STUB_REASON
+from content_id.exceptions.cli import CliArgumentError
+from content_id.schemas.content_id.response import StubResponse
 
 
-def stub_response() -> dict[str, Any]:
+def _stub_response() -> StubResponse:
     """Return the honest stub response for an unconnected Content ID engine.
 
     Returns:
@@ -39,7 +41,7 @@ def _validate_path(label: str, raw_path: str) -> str | None:
     return None
 
 
-def _format_human(response: dict[str, Any]) -> str:
+def _format_human(response: StubResponse) -> str:
     similarity = "null" if response["similarity"] is None else str(response["similarity"])
     reason = "null" if response["reason"] is None else response["reason"]
     available = str(response["available"]).lower()
@@ -50,7 +52,7 @@ def _format_human(response: dict[str, Any]) -> str:
     )
 
 
-def _run_check(args: argparse.Namespace) -> int:
+def _validate_args(args: argparse.Namespace) -> None:
     errors = [
         error
         for label, raw_path in (
@@ -60,11 +62,18 @@ def _run_check(args: argparse.Namespace) -> int:
         if (error := _validate_path(label, raw_path)) is not None
     ]
     if errors:
-        for error in errors:
-            print(f"content-id: error: {error}", file=sys.stderr)
+        raise CliArgumentError(errors)
+
+
+def _run_check(args: argparse.Namespace) -> int:
+    try:
+        _validate_args(args)
+    except CliArgumentError as error:
+        for message in error.messages:
+            print(f"content-id: error: {message}", file=sys.stderr)
         return 2
 
-    response = stub_response()
+    response = _stub_response()
     if args.json:
         print(json.dumps(response, separators=(",", ":")))
     else:
@@ -72,7 +81,7 @@ def _run_check(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> argparse.ArgumentParser:
     """Build the content-id argument parser.
 
     Returns:
@@ -101,6 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         Process exit code.
     """
-    parser = build_parser()
+    parser = _build_parser()
     args = parser.parse_args(argv)
-    return args.handler(args)
+    handler = cast(Callable[[argparse.Namespace], int], args.handler)
+    return handler(args)

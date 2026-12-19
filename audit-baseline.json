@@ -1,0 +1,10 @@
+{
+  "schema_version": 3,
+  "engine_version": "0.6.0",
+  "repo": "slaid098/content-id",
+  "summary": {
+    "findings": 0,
+    "by_check": {}
+  },
+  "findings": []
+}
