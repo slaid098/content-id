@@ -12,45 +12,54 @@ from content_id.constants.media import (
     AUDIO_BAND_WIDTH,
     AUDIO_WEIGHT,
     AUDIO_WINDOW_SAMPLES,
+    BRIGHTNESS_WEIGHT,
     MIN_OVERLAP_RATIO,
     VIDEO_WEIGHT,
 )
 
-FloatArray = NDArray[np.float64]
-Uint8Array = NDArray[np.uint8]
+_FloatArray = NDArray[np.float64]
+_Uint8Array = NDArray[np.uint8]
 
 
-def _normalize_rows(matrix: FloatArray, *, center: bool) -> FloatArray:
+def _normalize_rows(matrix: _FloatArray) -> _FloatArray:
     """Return rows scaled to unit length, zeroing rows with no energy."""
-    values = matrix - matrix.mean(axis=1, keepdims=True) if center else matrix
-    norms = np.linalg.norm(values, axis=1, keepdims=True)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     safe_norms = np.where(norms > 0.0, norms, 1.0)
-    return values / safe_norms
+    return matrix / safe_norms
 
 
-def video_features(frames: Uint8Array) -> FloatArray:
+def video_features(frames: _Uint8Array) -> _FloatArray:
     """Convert RGB frames into normalized grayscale perceptual vectors.
+
+    Spatial contrast is centered per frame, while a separate mean-brightness
+    embedding keeps flat-color frames distinguishable from empty vectors.
 
     Args:
         frames: Array with shape ``(count, height, width, 3)`` in RGB order.
 
     Returns:
-        Array with shape ``(count, height * width)`` and unit-length rows.
+        Array with shape ``(count, height * width + 2)`` and unit-length rows.
     """
+    pixel_count = frames.shape[1] * frames.shape[2]
     if frames.shape[0] == 0:
-        return np.zeros((0, frames.shape[1] * frames.shape[2]), dtype=np.float64)
+        return np.zeros((0, pixel_count + 2), dtype=np.float64)
     weights = np.array([0.299, 0.587, 0.114], dtype=np.float64)
     gray = frames.astype(np.float64) @ weights
-    return _normalize_rows(gray.reshape(gray.shape[0], -1), center=True)
+    flat = gray.reshape(gray.shape[0], pixel_count)
+    mean = flat.mean(axis=1, keepdims=True)
+    centered = flat - mean
+    scale = math.sqrt(pixel_count) * BRIGHTNESS_WEIGHT
+    brightness = np.hstack((mean * scale, (255.0 - mean) * scale))
+    return _normalize_rows(np.hstack((centered, brightness)))
 
 
 def audio_features(
-    samples: FloatArray,
+    samples: _FloatArray,
     *,
     window_samples: int = AUDIO_WINDOW_SAMPLES,
     band_count: int = AUDIO_BAND_COUNT,
     band_width: int = AUDIO_BAND_WIDTH,
-) -> FloatArray:
+) -> _FloatArray:
     """Convert mono PCM samples into normalized spectral band vectors.
 
     Args:
@@ -74,12 +83,12 @@ def audio_features(
     usable_bins = band_count * band_width
     bands = spectrum[:, 1 : 1 + usable_bins].reshape(segments.shape[0], band_count, band_width)
     features = np.sqrt(bands.mean(axis=2))
-    return _normalize_rows(features, center=False)
+    return _normalize_rows(features)
 
 
 def aligned_similarity(
-    first: FloatArray,
-    second: FloatArray,
+    first: _FloatArray,
+    second: _FloatArray,
     *,
     max_shift: int,
     min_overlap_ratio: float = MIN_OVERLAP_RATIO,
@@ -115,7 +124,7 @@ def aligned_similarity(
 
 
 def _overlap_similarity(
-    first: FloatArray, second: FloatArray, shift: int
+    first: _FloatArray, second: _FloatArray, shift: int
 ) -> tuple[float, int] | None:
     """Return mean clipped cosine similarity and overlap length for one shift."""
     first_count = first.shape[0]

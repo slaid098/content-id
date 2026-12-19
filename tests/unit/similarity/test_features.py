@@ -13,16 +13,16 @@ from content_id.similarity.features import (
 
 def test_video_features_are_unit_length_and_discriminate_patterns() -> None:
     first = np.zeros((2, 8, 8, 3), dtype=np.uint8)
-    first[0, :4, :, 0] = 255
-    first[1, :, 4:, 1] = 200
+    first[0, :4, :, :] = 255
+    first[1, :, 4:, :] = 255
     second = np.zeros_like(first)
-    second[0, 4:, :, 2] = 255
-    second[1, :4, :, 1] = 200
+    second[0, :, :4, :] = 255
+    second[1, 4:, :, :] = 255
 
     first_features = video_features(first)
     second_features = video_features(second)
 
-    assert first_features.shape == (2, 64)
+    assert first_features.shape == (2, 66)
     assert np.allclose(np.linalg.norm(first_features, axis=1), 1.0)
     assert aligned_similarity(first_features, first_features, max_shift=0) == pytest.approx(1.0)
     assert aligned_similarity(first_features, second_features, max_shift=0) < 0.2
@@ -31,11 +31,14 @@ def test_video_features_are_unit_length_and_discriminate_patterns() -> None:
 def test_video_features_handle_empty_and_constant_frames() -> None:
     empty = np.zeros((0, 4, 4, 3), dtype=np.uint8)
     constant = np.full((1, 4, 4, 3), 128, dtype=np.uint8)
+    black = np.zeros((1, 4, 4, 3), dtype=np.uint8)
+    white = np.full((1, 4, 4, 3), 255, dtype=np.uint8)
 
-    assert video_features(empty).shape == (0, 16)
+    assert video_features(empty).shape == (0, 18)
     features = video_features(constant)
     assert np.isfinite(features).all()
-    assert aligned_similarity(features, features, max_shift=2) == 0.0
+    assert aligned_similarity(features, features, max_shift=2) == pytest.approx(1.0)
+    assert aligned_similarity(video_features(black), video_features(white), max_shift=0) == 0.0
 
 
 def test_aligned_similarity_accepts_time_shift_and_penalizes_unrelated() -> None:

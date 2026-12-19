@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,35 @@ def _generate(output: Path, arguments: list[str]) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def _corrupt_audio_track(path: Path) -> None:
+    probe = subprocess.run(
+        [_ffmpeg(), "-hide_banner", "-nostdin", "-i", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    match = re.search(r"Stream #\d+:\d+\[0x([0-9a-f]+)\][^\n]*: Audio:", probe.stderr)
+    assert match is not None
+    audio_pid = int(match.group(1), 16)
+    data = bytearray(path.read_bytes())
+    corrupted = 0
+    for offset in range(0, len(data) - 187, 188):
+        if data[offset] != 0x47:
+            continue
+        pid = ((data[offset + 1] & 0x1F) << 8) | data[offset + 2]
+        if pid != audio_pid:
+            continue
+        control = (data[offset + 3] >> 4) & 0x03
+        payload = offset + 4
+        if control in (2, 3):
+            payload += 1 + data[offset + 4]
+        if control in (1, 3) and payload < offset + 188:
+            data[payload : offset + 188] = b"\xff" * (offset + 188 - payload)
+            corrupted += 1
+    assert corrupted > 0
+    path.write_bytes(data)
 
 
 def _run_cli(
@@ -58,6 +88,13 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     different = root / "different.mp4"
     silent = root / "silent.mp4"
     single_frame = root / "single_frame.mp4"
+    broken_audio = root / "broken_audio.ts"
+    faststart = root / "faststart.mp4"
+    truncated = root / "truncated.mp4"
+    flat = root / "flat.mp4"
+    flat_copy = root / "flat_copy.mp4"
+    flat_single = root / "flat_single.mp4"
+    flat_single_copy = root / "flat_single_copy.mp4"
 
     _generate(
         original,
@@ -147,6 +184,70 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
             "yuv420p",
         ],
     )
+    _generate(
+        flat,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:s=160x120:d=2:r=10",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    _generate(
+        flat_copy,
+        [
+            "-i",
+            str(flat),
+            "-vf",
+            "scale=128:96,noise=alls=8:allf=t",
+            "-c:v",
+            "libx264",
+            "-b:v",
+            "100k",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    _generate(
+        flat_single,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:d=0.04:r=25",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    _generate(
+        flat_single_copy,
+        [
+            "-i",
+            str(flat_single),
+            "-vf",
+            "scale=48:48,noise=alls=8:allf=t",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    _generate(broken_audio, ["-i", str(original), "-f", "mpegts", "-c", "copy"])
+    _corrupt_audio_track(broken_audio)
+    _generate(
+        faststart,
+        ["-i", str(original), "-c", "copy", "-movflags", "+faststart"],
+    )
+    faststart_bytes = faststart.read_bytes()
+    truncated.write_bytes(faststart_bytes[: max(1, len(faststart_bytes) // 2)])
     return {
         "original": original,
         "identical": identical,
@@ -154,6 +255,12 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         "different": different,
         "silent": silent,
         "single_frame": single_frame,
+        "broken_audio": broken_audio,
+        "truncated": truncated,
+        "flat": flat,
+        "flat_copy": flat_copy,
+        "flat_single": flat_single,
+        "flat_single_copy": flat_single_copy,
     }
 
 
@@ -220,6 +327,26 @@ def test_single_frame_video_does_not_break_scoring(media: dict[str, Path]) -> No
     )
 
     assert score == 1.0
+
+
+@pytest.mark.parametrize(
+    ("original_key", "candidate_key"),
+    [
+        ("flat", "flat_copy"),
+        ("flat_single", "flat_single_copy"),
+    ],
+)
+def test_reencoded_flat_color_clip_stays_similar(
+    media: dict[str, Path], original_key: str, candidate_key: str
+) -> None:
+    score = compare_video_files(
+        media[original_key],
+        media[candidate_key],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert math.isfinite(score)
+    assert 0.7 <= score <= 1.0
 
 
 def test_cli_prints_exact_json_for_identical_video(media: dict[str, Path]) -> None:
@@ -297,6 +424,38 @@ def test_cli_non_video_file_fails_without_stdout() -> None:
     assert result.stdout == ""
     assert result.stderr.strip() != ""
     assert "cannot decode video file" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_truncated_mp4_fails_without_stdout(media: dict[str, Path]) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media["truncated"]),
+        "--json",
+    )
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "cannot decode video file" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_broken_audio_stream_fails_without_stdout(media: dict[str, Path]) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media["broken_audio"]),
+        "--json",
+    )
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "cannot decode audio file" in result.stderr
     assert "Traceback" not in result.stderr
 
 

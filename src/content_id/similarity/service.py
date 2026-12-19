@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 
-from content_id.constants.media import AUDIO_MAX_SHIFT_WINDOWS, VIDEO_MAX_SHIFT_FRAMES
+import numpy as np
+from numpy.typing import NDArray
+
+from content_id.constants.media import (
+    AUDIO_MAX_SHIFT_WINDOWS,
+    TOTAL_TIMEOUT_SECONDS,
+    VIDEO_MAX_SHIFT_FRAMES,
+)
 from content_id.similarity.backend import (
     decode_audio_samples,
     decode_video_frames,
@@ -39,10 +47,13 @@ def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: s
         Finite similarity score in ``0..1``; identical bytes score ``1.0``.
 
     Raises:
-        MediaAnalysisError: Either file cannot be decoded as video.
+        MediaAnalysisError: Either file cannot be decoded as video or audio.
     """
-    original_frames = decode_video_frames(ffmpeg_executable, original)
-    candidate_frames = decode_video_frames(ffmpeg_executable, candidate)
+    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    original_frames = decode_video_frames(ffmpeg_executable, original, deadline=deadline)
+    candidate_frames = decode_video_frames(ffmpeg_executable, candidate, deadline=deadline)
+    original_samples = decode_audio_samples(ffmpeg_executable, original, deadline=deadline)
+    candidate_samples = decode_audio_samples(ffmpeg_executable, candidate, deadline=deadline)
     if _file_sha256(original) == _file_sha256(candidate):
         return 1.0
     video_score = aligned_similarity(
@@ -50,14 +61,15 @@ def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: s
         video_features(candidate_frames),
         max_shift=VIDEO_MAX_SHIFT_FRAMES,
     )
-    audio_score = _audio_similarity(ffmpeg_executable, original, candidate)
+    audio_score = _audio_similarity(original_samples, candidate_samples)
     return combine_similarity(video_score, audio_score)
 
 
-def _audio_similarity(ffmpeg_executable: str, original: Path, candidate: Path) -> float | None:
+def _audio_similarity(
+    original_samples: NDArray[np.float64] | None,
+    candidate_samples: NDArray[np.float64] | None,
+) -> float | None:
     """Return audio similarity when both files contain audio, otherwise ``None``."""
-    original_samples = decode_audio_samples(ffmpeg_executable, original)
-    candidate_samples = decode_audio_samples(ffmpeg_executable, candidate)
     if original_samples is None or candidate_samples is None:
         return None
     return aligned_similarity(
