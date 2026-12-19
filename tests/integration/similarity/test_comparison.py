@@ -1,0 +1,319 @@
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import imageio_ffmpeg
+import pytest
+
+from content_id.similarity import compare_video_files
+
+pytestmark = pytest.mark.integration
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _ffmpeg() -> str:
+    return str(imageio_ffmpeg.get_ffmpeg_exe())
+
+
+def _generate(output: Path, arguments: list[str]) -> None:
+    subprocess.run(
+        [_ffmpeg(), "-y", "-v", "error", *arguments, str(output)],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _run_cli(
+    *args: str,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    paths = [str(REPO_ROOT / "src"), str(REPO_ROOT)]
+    if existing_pythonpath:
+        paths.append(existing_pythonpath)
+    env["PYTHONPATH"] = os.pathsep.join(paths)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, "-m", "content_id", *args],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.fixture(scope="module")
+def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    root = tmp_path_factory.mktemp("media")
+    original = root / "original.mp4"
+    identical = root / "identical.mp4"
+    reencoded = root / "reencoded.mp4"
+    different = root / "different.mp4"
+    silent = root / "silent.mp4"
+    single_frame = root / "single_frame.mp4"
+
+    _generate(
+        original,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=160x120:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+    )
+    identical.write_bytes(original.read_bytes())
+    _generate(
+        reencoded,
+        [
+            "-i",
+            str(original),
+            "-vf",
+            "scale=128:96,noise=alls=8:allf=t",
+            "-c:v",
+            "libx264",
+            "-b:v",
+            "100k",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "48k",
+        ],
+    )
+    _generate(
+        different,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=duration=2:size=160x120:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+    )
+    _generate(
+        silent,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=160x120:rate=10",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    _generate(
+        single_frame,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:d=0.04:r=25",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    return {
+        "original": original,
+        "identical": identical,
+        "reencoded": reencoded,
+        "different": different,
+        "silent": silent,
+        "single_frame": single_frame,
+    }
+
+
+def test_identical_bytes_return_exact_one(media: dict[str, Path]) -> None:
+    score = compare_video_files(
+        media["original"],
+        media["identical"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert score == 1.0
+
+
+def test_reencoded_copy_with_noise_stays_similar(media: dict[str, Path]) -> None:
+    first = compare_video_files(
+        media["original"],
+        media["reencoded"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+    second = compare_video_files(
+        media["original"],
+        media["reencoded"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert math.isfinite(first)
+    assert 0.7 <= first <= 1.0
+    assert first == second
+
+
+def test_different_clips_have_low_similarity(media: dict[str, Path]) -> None:
+    score = compare_video_files(
+        media["original"],
+        media["different"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert math.isfinite(score)
+    assert 0.0 <= score <= 0.3
+
+
+def test_clips_without_audio_are_compared_by_video(media: dict[str, Path]) -> None:
+    silent_vs_silent = compare_video_files(
+        media["silent"],
+        media["silent"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+    original_vs_silent = compare_video_files(
+        media["original"],
+        media["silent"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert silent_vs_silent == 1.0
+    assert math.isfinite(original_vs_silent)
+    assert 0.0 <= original_vs_silent <= 1.0
+
+
+def test_single_frame_video_does_not_break_scoring(media: dict[str, Path]) -> None:
+    score = compare_video_files(
+        media["single_frame"],
+        media["single_frame"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert score == 1.0
+
+
+def test_cli_prints_exact_json_for_identical_video(media: dict[str, Path]) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media["identical"]),
+        "--json",
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert len(result.stdout.splitlines()) == 1
+    payload = json.loads(result.stdout)
+    assert set(payload) == {"schema_version", "available", "checked", "similarity", "reason"}
+    assert payload == {
+        "schema_version": 1,
+        "available": True,
+        "checked": True,
+        "similarity": 1.0,
+        "reason": None,
+    }
+
+
+def test_cli_human_output_contains_real_similarity(media: dict[str, Path]) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media["original"]),
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert len(lines) == 1
+    assert lines[0] == "content-id: available=true checked=true similarity=1.0 reason=null"
+
+
+def test_cli_reencoded_copy_is_checked_with_real_score(media: dict[str, Path]) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media["reencoded"]),
+        "--json",
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["available"] is True
+    assert payload["checked"] is True
+    assert payload["reason"] is None
+    assert 0.7 <= payload["similarity"] <= 1.0
+
+
+def test_cli_non_video_file_fails_without_stdout() -> None:
+    readme = REPO_ROOT / "README.md"
+
+    result = _run_cli(
+        "check",
+        "--original",
+        str(readme),
+        "--candidate",
+        str(readme),
+        "--json",
+    )
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr.strip() != ""
+    assert "cannot decode video file" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_without_ffmpeg_reports_unavailable(media: dict[str, Path], tmp_path: Path) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media["original"]),
+        "--json",
+        extra_env={"IMAGEIO_FFMPEG_EXE": str(tmp_path / "missing-ffmpeg")},
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert result.stdout == (
+        '{"schema_version":1,"available":false,"checked":false,'
+        '"similarity":null,"reason":"ffmpeg_not_available"}\n'
+    )

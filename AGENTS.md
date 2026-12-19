@@ -5,19 +5,24 @@
 
 ## Стек
 
-Python 3.12, uv, setuptools. Runtime-зависимостей нет: это заглушка CLI.
-Dev-группа — pytest, pytest-cov, ruff, mypy.
+Python 3.12, uv, setuptools. Runtime-зависимости — `imageio-ffmpeg`
+(встроенный ffmpeg) и `numpy` для сравнения видео. Dev-группа — pytest,
+pytest-cov, ruff, mypy.
 
 ## Layout
 
 - `src/content_id/` — пакет: вход `cli/main.py` и дверь `cli/__init__.py`,
-  ответ в `schemas/content_id/response.py`, константы в
-  `constants/cli.py`, ошибки в `exceptions/cli.py`.
-- `config/` — зарезервированная сквозная папка; настроек у заглушки нет.
+  ответ в `schemas/content_id/response.py`, константы в `constants/`,
+  ошибки в `exceptions/cli.py`.
+- `src/content_id/similarity/` — капсула движка: дверь `__init__.py`,
+  декодирование через ffmpeg в `backend.py`, чистые признаки и метрики в
+  `features.py`, оркестрация в `service.py`.
+- `config/` — зарезервированная сквозная папка; настроек нет.
 - `main.py` в корне — запуск CLI из репозитория; console script —
   `content-id`, модульный запуск — `python -m content_id`.
-- `tests/unit/cli/` — тесты контракта CLI; `tests/conftest.py` — общий
-  conftest.
+- `tests/unit/cli/`, `tests/unit/similarity/` — тесты контракта CLI и чистых
+  функций; `tests/integration/similarity/` — тесты на синтетических роликах;
+  `tests/conftest.py` — общий conftest.
 - `pyproject.toml` — ruff, mypy strict, pytest с покрытием ≥ 90% и
   маркерами `unit/integration/e2e/live`, конфиг аудита.
 - `.github/workflows/ci.yml` — lint, format, mypy, pytest и отдельный
@@ -39,8 +44,8 @@ uv sync --all-groups
 Осознанные отклонения от backend-профиля стандарта — все в
 `[tool.audit].ignore` с причиной:
 
-- `config_composition` — заглушке не нужны `pydantic-settings` и `loguru`;
-  подключим вместе с движком, чтобы не тащить неиспользуемые зависимости.
+- `config_composition` — движку не нужны `pydantic-settings` и `loguru`:
+  настроек и логов нет, чтобы не тащить неиспользуемые зависимости.
 - `logging_style` — `print` в CLI пишет контрактный JSON/строку в stdout и
   ошибки в stderr, это не логи.
 - `docker_layout` — CLI-библиотека не публикует сервис и не собирается в
