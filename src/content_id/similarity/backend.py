@@ -12,6 +12,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from content_id.constants.media import (
+    ALLOWED_INPUT_FORMATS,
+    ALLOWED_INPUT_PROTOCOLS,
     AUDIO_SAMPLE_RATE,
     VIDEO_FPS,
     VIDEO_HEIGHT,
@@ -73,6 +75,23 @@ def _run_ffmpeg(
         raise MediaAnalysisError(f"ffmpeg invocation failed: {error}") from error
 
 
+def _input_arguments(path: Path) -> list[str]:
+    """Return restricted FFmpeg input arguments for a local media file."""
+    formats = ",".join(ALLOWED_INPUT_FORMATS)
+    return [
+        "-v",
+        "error",
+        "-xerror",
+        "-nostdin",
+        "-protocol_whitelist",
+        ALLOWED_INPUT_PROTOCOLS,
+        "-format_whitelist",
+        formats,
+        "-i",
+        str(path),
+    ]
+
+
 def decode_video_frames(executable: str, path: Path, *, deadline: float) -> NDArray[np.uint8]:
     """Decode sampled RGB frames from the first video stream.
 
@@ -89,12 +108,7 @@ def decode_video_frames(executable: str, path: Path, *, deadline: float) -> NDAr
     """
     video_filter = f"fps={VIDEO_FPS}:round=up,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=area"
     arguments = [
-        "-v",
-        "error",
-        "-xerror",
-        "-nostdin",
-        "-i",
-        str(path),
+        *_input_arguments(path),
         "-map",
         "0:v:0",
         "-an",
@@ -141,12 +155,7 @@ def decode_audio_samples(
         MediaAnalysisError: An audio stream exists but cannot be decoded.
     """
     arguments = [
-        "-v",
-        "error",
-        "-xerror",
-        "-nostdin",
-        "-i",
-        str(path),
+        *_input_arguments(path),
         "-map",
         "0:a:0?",
         "-vn",

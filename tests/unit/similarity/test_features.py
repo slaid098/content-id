@@ -5,8 +5,10 @@ import pytest
 
 from content_id.similarity.features import (
     aligned_similarity,
+    aligned_video_similarity,
     audio_features,
     combine_similarity,
+    has_audio_signal,
     video_features,
 )
 
@@ -21,11 +23,16 @@ def test_video_features_are_unit_length_and_discriminate_patterns() -> None:
 
     first_features = video_features(first)
     second_features = video_features(second)
+    patterns, colors, contrast = first_features
 
-    assert first_features.shape == (2, 66)
-    assert np.allclose(np.linalg.norm(first_features, axis=1), 1.0)
-    assert aligned_similarity(first_features, first_features, max_shift=0) == pytest.approx(1.0)
-    assert aligned_similarity(first_features, second_features, max_shift=0) < 0.2
+    assert patterns.shape == (2, 64)
+    assert colors.shape == (2, 3)
+    assert contrast.shape == (2,)
+    assert np.allclose(np.linalg.norm(patterns, axis=1), 1.0)
+    assert aligned_video_similarity(first_features, first_features, max_shift=0) == pytest.approx(
+        1.0
+    )
+    assert aligned_video_similarity(first_features, second_features, max_shift=0) < 0.2
 
 
 def test_video_features_handle_empty_and_constant_frames() -> None:
@@ -34,11 +41,39 @@ def test_video_features_handle_empty_and_constant_frames() -> None:
     black = np.zeros((1, 4, 4, 3), dtype=np.uint8)
     white = np.full((1, 4, 4, 3), 255, dtype=np.uint8)
 
-    assert video_features(empty).shape == (0, 18)
+    empty_features = video_features(empty)
+    assert empty_features[0].shape == (0, 16)
+    assert empty_features[1].shape == (0, 3)
     features = video_features(constant)
-    assert np.isfinite(features).all()
-    assert aligned_similarity(features, features, max_shift=2) == pytest.approx(1.0)
-    assert aligned_similarity(video_features(black), video_features(white), max_shift=0) == 0.0
+    assert all(np.isfinite(part).all() for part in features)
+    assert aligned_video_similarity(features, features, max_shift=2) == pytest.approx(1.0)
+    assert (
+        aligned_video_similarity(video_features(black), video_features(white), max_shift=0) == 0.0
+    )
+
+
+def test_different_flat_colors_have_low_similarity() -> None:
+    red = np.zeros((1, 8, 8, 3), dtype=np.uint8)
+    red[:, :, :, 0] = 255
+    blue = np.zeros((1, 8, 8, 3), dtype=np.uint8)
+    blue[:, :, :, 2] = 255
+    black = np.zeros((1, 8, 8, 3), dtype=np.uint8)
+
+    red_features = video_features(red)
+    assert aligned_video_similarity(red_features, video_features(red), max_shift=0) == 1.0
+    assert aligned_video_similarity(red_features, video_features(blue), max_shift=0) < 0.1
+    assert aligned_video_similarity(red_features, video_features(black), max_shift=0) < 0.1
+
+
+def test_aligned_video_similarity_accepts_time_shift() -> None:
+    base = np.zeros((2, 4, 4, 3), dtype=np.uint8)
+    base[0, :2, :, :] = 255
+    base[1, :, :2, :] = 255
+    shifted = np.concatenate([np.zeros((1, 4, 4, 3), dtype=np.uint8), base])
+
+    assert aligned_video_similarity(
+        video_features(base), video_features(shifted), max_shift=1
+    ) == pytest.approx(1.0)
 
 
 def test_aligned_similarity_accepts_time_shift_and_penalizes_unrelated() -> None:
@@ -74,6 +109,9 @@ def test_audio_features_discriminate_frequencies_and_pad_short_signal() -> None:
     assert aligned_similarity(low_features, low_features, max_shift=0) == pytest.approx(1.0)
     assert aligned_similarity(low_features, high_features, max_shift=0) < 0.05
     assert audio_features(np.zeros(0, dtype=np.float64)).shape == (0, 64)
+    assert not has_audio_signal(np.zeros(100, dtype=np.float64))
+    assert not has_audio_signal(np.zeros(0, dtype=np.float64))
+    assert has_audio_signal(low)
 
 
 def test_combine_similarity_clamps_and_ignores_missing_audio() -> None:

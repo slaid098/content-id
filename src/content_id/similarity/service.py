@@ -20,8 +20,10 @@ from content_id.similarity.backend import (
 )
 from content_id.similarity.features import (
     aligned_similarity,
+    aligned_video_similarity,
     audio_features,
     combine_similarity,
+    has_audio_signal,
     video_features,
 )
 
@@ -56,7 +58,7 @@ def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: s
     candidate_samples = decode_audio_samples(ffmpeg_executable, candidate, deadline=deadline)
     if _file_sha256(original) == _file_sha256(candidate):
         return 1.0
-    video_score = aligned_similarity(
+    video_score = aligned_video_similarity(
         video_features(original_frames),
         video_features(candidate_frames),
         max_shift=VIDEO_MAX_SHIFT_FRAMES,
@@ -71,6 +73,8 @@ def _audio_similarity(
 ) -> float | None:
     """Return audio similarity when both files contain audio, otherwise ``None``."""
     if original_samples is None or candidate_samples is None:
+        return None
+    if not has_audio_signal(original_samples) or not has_audio_signal(candidate_samples):
         return None
     return aligned_similarity(
         audio_features(original_samples),

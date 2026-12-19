@@ -128,5 +128,45 @@ def test_decode_functions_translate_missing_executable(tmp_path: Path) -> None:
 def test_video_features_accept_one_frame() -> None:
     frame = np.zeros((1, 4, 4, 3), dtype=np.uint8)
     frame[0, :, :, 0] = 100
-    features = video_features(frame)
-    assert features.shape == (1, 18)
+    patterns, colors, contrast = video_features(frame)
+    assert patterns.shape == (1, 16)
+    assert colors.shape == (1, 3)
+    assert contrast.shape == (1,)
+
+
+@pytest.mark.parametrize("kind", ["video", "audio"])
+def test_decode_restricts_protocols_and_formats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"data")
+    captured: list[str] = []
+
+    def fake_run(
+        _executable: str, arguments: list[str], *, timeout: float
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert timeout > 0.0
+        captured.extend(arguments)
+        return subprocess.CompletedProcess(
+            args=["ffmpeg"],
+            returncode=234,
+            stdout=b"",
+            stderr=b"Format not on whitelist\n",
+        )
+
+    monkeypatch.setattr("content_id.similarity.backend._run_ffmpeg", fake_run)
+
+    with pytest.raises(MediaAnalysisError):
+        if kind == "video":
+            decode_video_frames("/bin/false", media, deadline=_deadline())
+        else:
+            decode_audio_samples("/bin/false", media, deadline=_deadline())
+
+    protocol_index = captured.index("-protocol_whitelist")
+    assert captured[protocol_index + 1] == "file"
+    format_index = captured.index("-format_whitelist")
+    formats = set(captured[format_index + 1].split(","))
+    assert "mov" in formats
+    assert "hls" not in formats
+    assert "concat" not in formats
+    assert "dash" not in formats

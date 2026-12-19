@@ -95,6 +95,13 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     flat_copy = root / "flat_copy.mp4"
     flat_single = root / "flat_single.mp4"
     flat_single_copy = root / "flat_single_copy.mp4"
+    flat_red = root / "flat_red.mp4"
+    flat_blue = root / "flat_blue.mp4"
+    flat_black = root / "flat_black.mp4"
+    silent_aac = root / "silent_aac.mp4"
+    silent_aac_copy = root / "silent_aac_copy.mp4"
+    playlist = root / "playlist.m3u8"
+    concat_list = root / "concat.ffconcat"
 
     _generate(
         original,
@@ -240,6 +247,66 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
             "yuv420p",
         ],
     )
+    for color, output in (("red", flat_red), ("blue", flat_blue), ("black", flat_black)):
+        _generate(
+            output,
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c={color}:s=64x48:d=2:r=10",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+        )
+    _generate(
+        silent_aac,
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=160x120:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-t",
+            "2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+    )
+    _generate(
+        silent_aac_copy,
+        [
+            "-i",
+            str(silent_aac),
+            "-vf",
+            "scale=128:96,noise=alls=8:allf=t",
+            "-c:v",
+            "libx264",
+            "-b:v",
+            "100k",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "48k",
+        ],
+    )
+    playlist.write_text(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n"
+        "#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10,\n"
+        "http://127.0.0.1:9/segment.ts\n#EXT-X-ENDLIST\n"
+    )
+    concat_list.write_text(f"ffconcat version 1.0\nfile '{original}'\n")
     _generate(broken_audio, ["-i", str(original), "-f", "mpegts", "-c", "copy"])
     _corrupt_audio_track(broken_audio)
     _generate(
@@ -261,6 +328,13 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         "flat_copy": flat_copy,
         "flat_single": flat_single,
         "flat_single_copy": flat_single_copy,
+        "flat_red": flat_red,
+        "flat_blue": flat_blue,
+        "flat_black": flat_black,
+        "silent_aac": silent_aac,
+        "silent_aac_copy": silent_aac_copy,
+        "playlist": playlist,
+        "concat_list": concat_list,
     }
 
 
@@ -342,6 +416,40 @@ def test_reencoded_flat_color_clip_stays_similar(
     score = compare_video_files(
         media[original_key],
         media[candidate_key],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert math.isfinite(score)
+    assert 0.7 <= score <= 1.0
+
+
+@pytest.mark.parametrize(
+    ("first_key", "second_key"),
+    [
+        ("flat_red", "flat_blue"),
+        ("flat_red", "flat_black"),
+        ("flat_blue", "flat_black"),
+    ],
+)
+def test_different_flat_colors_have_low_similarity(
+    media: dict[str, Path], first_key: str, second_key: str
+) -> None:
+    score = compare_video_files(
+        media[first_key],
+        media[second_key],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert math.isfinite(score)
+    assert 0.0 <= score <= 0.3
+
+
+def test_reencoded_silent_aac_track_does_not_lower_similarity(
+    media: dict[str, Path],
+) -> None:
+    score = compare_video_files(
+        media["silent_aac"],
+        media["silent_aac_copy"],
         ffmpeg_executable=_ffmpeg(),
     )
 
@@ -456,6 +564,23 @@ def test_cli_broken_audio_stream_fails_without_stdout(media: dict[str, Path]) ->
     assert result.returncode != 0
     assert result.stdout == ""
     assert "cannot decode audio file" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("key", ["playlist", "concat_list"])
+def test_cli_rejects_playlist_and_concat_inputs(media: dict[str, Path], key: str) -> None:
+    result = _run_cli(
+        "check",
+        "--original",
+        str(media["original"]),
+        "--candidate",
+        str(media[key]),
+        "--json",
+    )
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "cannot decode video file" in result.stderr
     assert "Traceback" not in result.stderr
 
 
