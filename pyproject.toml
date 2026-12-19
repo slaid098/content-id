@@ -6,26 +6,101 @@ build-backend = "setuptools.build_meta"
 name = "content-id"
 version = "0.1.0"
 description = "Content ID uniqueness check CLI"
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
 content-id = "content_id.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["content_id*"]
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.12",
+    "mypy>=1.13",
+]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-q"
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["content_id*"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+pretty = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers -m 'not live and not e2e' --cov=content_id --cov-report=term-missing"
+markers = [
+    "unit: fast isolated tests",
+    "integration: tests with local subprocesses and filesystem",
+    "e2e: end-to-end tests (excluded by default)",
+    "live: tests against real external services (excluded by default)",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["src/content_id"]
+
+[tool.coverage.report]
+fail_under = 90
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
 [tool.audit]
+# Стандарт нового проекта: файл ≤ 300 строк, функция ≤ 50 эффективных строк.
 max_file_lines = 300
 function_length_limit = 50
+docstring_language = "en"
+
+# Заглушка CLI не читает настроек и не ведёт логов: pydantic-settings и loguru
+# появятся вместе с движком, чтобы не тащить неиспользуемые runtime-зависимости.
+[[tool.audit.ignore]]
+check_id = "config_composition"
+path = "config/settings.py"
+reason = "заглушка не читает настроек; pydantic-settings подключим вместе с движком"
+
+[[tool.audit.ignore]]
+check_id = "config_composition"
+path = "config/logger.py"
+reason = "заглушка не ведёт логов; loguru подключим вместе с движком"
+
+# stdout со строкой JSON/человекочитаемым ответом и stderr с ошибками — это
+# контракт CLI, а не логи; loguru сюда не подмешиваем.
+[[tool.audit.ignore]]
+check_id = "logging_style"
+path = "src/content_id/cli/main.py"
+reason = "stdout/stderr — контракт CLI (JSON и ошибки аргументов), не логи"
+
+# CLI-библиотека не публикует сервис и не собирается в контейнер.
+[[tool.audit.ignore]]
+check_id = "docker_layout"
+path = "compose.yaml"
+reason = "CLI-библиотека без сервисного деплоя: compose-файл не требуется"
+
+[[tool.audit.ignore]]
+check_id = "docker_layout"
+path = "docker/prod/Dockerfile"
+reason = "CLI-библиотека без контейнерного деплоя: prod-образ не требуется"

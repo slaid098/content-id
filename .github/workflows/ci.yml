@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --all-groups
+
+      - name: Ruff check
+        run: uv run ruff check .
+
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --all-groups
+
+      - name: Ruff format
+        run: uv run ruff format --check .
+
+  mypy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --all-groups
+
+      - name: Mypy
+        run: uv run mypy src
+
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --all-groups
+
+      - name: Tests
+        run: uv run pytest
+
+  # Единственный блокирующий аудит-шаг: `audit` остаётся WARN-only, а гейт
+  # падает только на новых находках в файлах, изменённых против origin/main.
+  # Движок закрытый, поэтому нужен секрет ENGINE_GIT_TOKEN; без него шаг
+  # явно пропускается с сообщением в summary, а не глушится continue-on-error.
+  # Для PR из форков job пропускается: GitHub не отдаёт форкам секреты.
+  audit-gate:
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      AUDIT_ENGINE_REPO: https://git.slaid098.dev/slaid098/agent-skills
+      AUDIT_ENGINE_VERSION: "0.6.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Check engine token
+        id: token
+        env:
+          ENGINE_GIT_TOKEN: ${{ secrets.ENGINE_GIT_TOKEN }}
+        run: |
+          token=$(printf '%s' "${ENGINE_GIT_TOKEN}" | tr -d '[:space:]')
+          if [ -n "${token}" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Audit gate skipped"
+              echo ""
+              echo "Secret ENGINE_GIT_TOKEN is not configured; the private audit engine v${AUDIT_ENGINE_VERSION} is not installed."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Configure engine auth
+        if: steps.token.outputs.available == 'true'
+        env:
+          ENGINE_GIT_TOKEN: ${{ secrets.ENGINE_GIT_TOKEN }}
+        run: |
+          token=$(printf '%s' "${ENGINE_GIT_TOKEN}" | tr -d '[:space:]')
+          git config --global url."https://oauth2:${token}@git.slaid098.dev/".insteadOf "https://git.slaid098.dev/"
+
+      - name: Fetch main
+        if: steps.token.outputs.available == 'true'
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+
+      - name: Gate new findings
+        if: steps.token.outputs.available == 'true'
+        run: |
+          engine="git+${AUDIT_ENGINE_REPO}@v${AUDIT_ENGINE_VERSION}"
+          uvx --python 3.12 --from "$engine" audit-gate \
+            --repo . \
+            --baseline audit-baseline.json \
+            --base origin/main
