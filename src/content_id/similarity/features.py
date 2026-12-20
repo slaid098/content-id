@@ -7,20 +7,13 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 
-from content_id.constants.media import (
-    AUDIO_BAND_COUNT,
-    AUDIO_BAND_WIDTH,
-    AUDIO_SILENCE_PEAK,
-    AUDIO_WEIGHT,
-    AUDIO_WINDOW_SAMPLES,
-    FLAT_CONTRAST_THRESHOLD,
-    MIN_OVERLAP_RATIO,
-    VIDEO_WEIGHT,
-)
+from content_id.constants import media
 
 _FloatArray = NDArray[np.float64]
+_BoolArray = NDArray[np.bool_]
 _Uint8Array = NDArray[np.uint8]
 _VideoFeatures = tuple[_FloatArray, _FloatArray, _FloatArray]
+_TemporalScales = tuple[float, ...]
 
 
 def _normalize_rows(matrix: _FloatArray) -> _FloatArray:
@@ -57,152 +50,187 @@ def video_features(frames: _Uint8Array) -> _VideoFeatures:
     return _normalize_rows(centered), colors, contrast
 
 
-def _overlap_bounds(first_count: int, second_count: int, shift: int) -> tuple[int, int, int] | None:
-    """Return aligned slice starts and overlap length for one shift."""
-    if shift >= 0:
-        if shift >= first_count:
-            return None
-        first_start, second_start = shift, 0
-    else:
-        offset = -shift
-        if offset >= second_count:
-            return None
-        first_start, second_start = 0, offset
-    overlap = min(first_count - first_start, second_count - second_start)
-    if overlap <= 0:
-        return None
-    return first_start, second_start, overlap
+def _pool_patterns(patterns: _FloatArray, side: int) -> tuple[_FloatArray, int]:
+    """Area-pool square patterns to the comparison grid and renormalize."""
+    grid = side
+    if side > media.VIDEO_COMPARE_GRID and side % media.VIDEO_COMPARE_GRID == 0:
+        grid = media.VIDEO_COMPARE_GRID
+    if grid != side:
+        factor = side // grid
+        pooled = patterns.reshape(patterns.shape[0], grid, factor, grid, factor)
+        patterns = pooled.mean(axis=(2, 4)).reshape(patterns.shape[0], grid * grid)
+    return _normalize_rows(patterns), grid
 
 
-def _overlap_similarity(
-    first: _FloatArray, second: _FloatArray, shift: int
-) -> tuple[float, int] | None:
-    """Return mean clipped cosine similarity and overlap length for one shift."""
-    bounds = _overlap_bounds(first.shape[0], second.shape[0], shift)
-    if bounds is None:
-        return None
-    first_start, second_start, overlap = bounds
-    dots = np.sum(
-        first[first_start : first_start + overlap] * second[second_start : second_start + overlap],
-        axis=1,
-    )
-    score = float(np.mean(np.clip(dots, 0.0, 1.0)))
-    return score, overlap
+def _zoom_patterns(
+    patterns: _FloatArray, side: int, grid: int, keep: float = media.VIDEO_ZOOM_KEEP
+) -> _FloatArray:
+    """Crop the central frame region and resample it onto the grid."""
+    count = patterns.shape[0]
+    images = patterns.reshape(count, side, side)
+    extent = side * keep
+    start = (side - extent) / 2.0
+    coords = np.clip(start + (np.arange(grid) + 0.5) * extent / grid - 0.5, 0.0, side - 1.0)
+    low = np.floor(coords).astype(int)
+    high = np.minimum(low + 1, side - 1)
+    weight = coords - low
+    rows = images[:, low, :] * (1.0 - weight)[:, None] + images[:, high, :] * weight[:, None]
+    sampled = rows[:, :, low] * (1.0 - weight) + rows[:, :, high] * weight
+    return _normalize_rows(sampled.reshape(count, grid * grid))
+
+
+def _flip_patterns(patterns: _FloatArray, grid: int) -> _FloatArray:
+    """Mirror each square frame pattern horizontally."""
+    mirrored = patterns.reshape(patterns.shape[0], grid, grid)[:, :, ::-1]
+    return _normalize_rows(mirrored.reshape(patterns.shape[0], grid * grid))
+
+
+def _video_frame_weights(
+    first: _VideoFeatures, second: _VideoFeatures
+) -> tuple[_FloatArray, _BoolArray, _BoolArray]:
+    """Return color similarity and flat-frame flags for every frame pair."""
+    _, colors_a, contrast_a = first
+    _, colors_b, contrast_b = second
+    difference = np.max(np.abs(colors_a[:, None, :] - colors_b[None, :, :]), axis=2) / 255.0
+    color_similarity = np.clip(1.0 - difference, 0.0, 1.0) ** 2
+    flat_a = contrast_a <= media.FLAT_CONTRAST_THRESHOLD
+    flat_b = contrast_b <= media.FLAT_CONTRAST_THRESHOLD
+    return color_similarity, flat_a, flat_b
+
+
+def _frame_similarity_matrix(
+    patterns_a: _FloatArray,
+    patterns_b: _FloatArray,
+    color_similarity: _FloatArray,
+    flat_a: _BoolArray,
+    flat_b: _BoolArray,
+) -> _FloatArray:
+    """Combine pattern cosine, color similarity and flat-frame rules."""
+    cosine = np.clip(patterns_a @ patterns_b.T, 0.0, 1.0)
+    both_flat = flat_a[:, None] & flat_b[None, :]
+    either_flat = (flat_a[:, None] | flat_b[None, :]) & ~both_flat
+    pattern_similarity = np.where(both_flat, 1.0, np.where(either_flat, 0.0, cosine))
+    return np.clip(pattern_similarity * color_similarity, 0.0, 1.0)
+
+
+def _aligned_matrix_score(
+    matrix: _FloatArray,
+    *,
+    max_shift: int | None,
+    scales: _TemporalScales,
+    min_overlap_ratio: float,
+) -> float:
+    """Return the best mean score over time shifts and speed scales."""
+    first_count, second_count = matrix.shape
+    min_overlap = max(1, math.ceil(min(first_count, second_count) * min_overlap_ratio))
+    first_indices = np.arange(first_count)
+    best = 0.0
+    for scale in scales:
+        scaled = np.rint(first_indices * scale).astype(int)
+        if max_shift is None:
+            offsets = range(-int(scaled.max()), second_count)
+        else:
+            offsets = range(-max_shift, max_shift + 1)
+        for offset in offsets:
+            second_indices = scaled + offset
+            valid = (second_indices >= 0) & (second_indices < second_count)
+            if int(valid.sum()) < min_overlap:
+                continue
+            score = float(matrix[first_indices[valid], second_indices[valid]].mean())
+            if score > best:
+                best = score
+    return _clamp_score(best)
 
 
 def aligned_similarity(
     first: _FloatArray,
     second: _FloatArray,
     *,
-    max_shift: int,
-    min_overlap_ratio: float = MIN_OVERLAP_RATIO,
+    max_shift: int | None,
+    min_overlap_ratio: float = media.MIN_OVERLAP_RATIO,
+    scales: _TemporalScales = (1.0,),
 ) -> float:
-    """Compute the best average cosine similarity over allowed time shifts.
+    """Compute the best average cosine similarity over time shifts and scales.
 
     Args:
         first: Normalized feature rows of the first sequence.
         second: Normalized feature rows of the second sequence.
-        max_shift: Maximum shift in sequence steps, in both directions.
+        max_shift: Maximum shift in steps, in both directions; ``None`` searches
+            all shifts that satisfy the overlap threshold.
         min_overlap_ratio: Minimum shared length relative to the shorter input.
+        scales: Temporal resampling factors for speed-changed candidates.
 
     Returns:
         Finite similarity in ``0..1``; zero when no valid overlap exists.
     """
-    first_count = first.shape[0]
-    second_count = second.shape[0]
-    if first_count == 0 or second_count == 0:
+    if first.shape[0] == 0 or second.shape[0] == 0:
         return 0.0
-    min_overlap = max(1, math.ceil(min(first_count, second_count) * min_overlap_ratio))
-    best = 0.0
-    for shift in range(-max_shift, max_shift + 1):
-        overlap = _overlap_similarity(first, second, shift)
-        if overlap is None:
-            continue
-        score, length = overlap
-        if length < min_overlap:
-            continue
-        best = max(best, score)
-    return _clamp_score(best)
-
-
-def _video_overlap_score(
-    first: _VideoFeatures,
-    second: _VideoFeatures,
-    *,
-    first_start: int,
-    second_start: int,
-    overlap: int,
-) -> float:
-    """Return mean frame similarity over one aligned overlap."""
-    patterns_a, colors_a, contrast_a = first
-    patterns_b, colors_b, contrast_b = second
-    end_a = first_start + overlap
-    end_b = second_start + overlap
-    color_difference = (
-        np.max(
-            np.abs(colors_a[first_start:end_a] - colors_b[second_start:end_b]),
-            axis=1,
-        )
-        / 255.0
+    matrix = np.clip(first @ second.T, 0.0, 1.0)
+    return _aligned_matrix_score(
+        matrix,
+        max_shift=max_shift,
+        scales=scales,
+        min_overlap_ratio=min_overlap_ratio,
     )
-    color_similarity = np.clip(1.0 - color_difference, 0.0, 1.0) ** 2
-    pattern_cosine = np.clip(
-        np.sum(
-            patterns_a[first_start:end_a] * patterns_b[second_start:end_b],
-            axis=1,
-        ),
-        0.0,
-        1.0,
-    )
-    flat_a = contrast_a[first_start:end_a] <= FLAT_CONTRAST_THRESHOLD
-    flat_b = contrast_b[second_start:end_b] <= FLAT_CONTRAST_THRESHOLD
-    pattern_similarity = np.where(
-        flat_a & flat_b,
-        1.0,
-        np.where(flat_a | flat_b, 0.0, pattern_cosine),
-    )
-    return float(np.mean(np.clip(pattern_similarity * color_similarity, 0.0, 1.0)))
 
 
 def aligned_video_similarity(
     first: _VideoFeatures,
     second: _VideoFeatures,
     *,
-    max_shift: int,
-    min_overlap_ratio: float = MIN_OVERLAP_RATIO,
+    max_shift: int | None,
+    min_overlap_ratio: float = media.MIN_OVERLAP_RATIO,
+    scales: _TemporalScales = (1.0,),
 ) -> float:
-    """Compute the best average video similarity over allowed time shifts.
+    """Compute the best average video similarity across transforms and shifts.
 
     Args:
         first: Video features of the first sequence from :func:`video_features`.
         second: Video features of the second sequence.
-        max_shift: Maximum shift in frames, in both directions.
+        max_shift: Maximum shift in frames, in both directions; ``None`` searches
+            all shifts that satisfy the overlap threshold.
         min_overlap_ratio: Minimum shared length relative to the shorter input.
+        scales: Temporal resampling factors for speed-changed candidates.
 
     Returns:
         Finite similarity in ``0..1``; zero when no valid overlap exists.
     """
-    first_count = first[0].shape[0]
-    second_count = second[0].shape[0]
-    if first_count == 0 or second_count == 0:
+    patterns_a = first[0]
+    patterns_b = second[0]
+    if patterns_a.shape[0] == 0 or patterns_b.shape[0] == 0:
         return 0.0
-    min_overlap = max(1, math.ceil(min(first_count, second_count) * min_overlap_ratio))
-    best = 0.0
-    for shift in range(-max_shift, max_shift + 1):
-        bounds = _overlap_bounds(first_count, second_count, shift)
-        if bounds is None:
-            continue
-        first_start, second_start, overlap = bounds
-        if overlap < min_overlap:
-            continue
-        score = _video_overlap_score(
-            first,
-            second,
-            first_start=first_start,
-            second_start=second_start,
-            overlap=overlap,
+    color_similarity, flat_a, flat_b = _video_frame_weights(first, second)
+    side = int(round(math.sqrt(patterns_a.shape[1])))
+    candidates: tuple[tuple[_FloatArray, _FloatArray, float], ...]
+    if side * side == patterns_a.shape[1] == patterns_b.shape[1]:
+        base_a, grid = _pool_patterns(patterns_a, side)
+        base_b, _ = _pool_patterns(patterns_b, side)
+        zoom_a = _zoom_patterns(patterns_a, side, grid)
+        zoom_b = _zoom_patterns(patterns_b, side, grid)
+        flipped_base_b = _flip_patterns(base_b, grid)
+        flipped_zoom_b = _flip_patterns(zoom_b, grid)
+        candidates = (
+            (base_a, base_b, 1.0),
+            (base_a, flipped_base_b, 1.0),
+            (base_a, zoom_b, media.VIDEO_ZOOM_WEIGHT),
+            (base_a, flipped_zoom_b, media.VIDEO_ZOOM_WEIGHT),
+            (zoom_a, base_b, media.VIDEO_ZOOM_WEIGHT),
+            (zoom_a, flipped_base_b, media.VIDEO_ZOOM_WEIGHT),
         )
-        best = max(best, score)
+    else:
+        candidates = ((_normalize_rows(patterns_a), _normalize_rows(patterns_b), 1.0),)
+    best = 0.0
+    for patterns_first, patterns_second, weight in candidates:
+        matrix = _frame_similarity_matrix(
+            patterns_first, patterns_second, color_similarity, flat_a, flat_b
+        )
+        score = _aligned_matrix_score(
+            matrix,
+            max_shift=max_shift,
+            scales=scales,
+            min_overlap_ratio=min_overlap_ratio,
+        )
+        best = max(best, score * weight)
     return _clamp_score(best)
 
 
@@ -210,15 +238,15 @@ def has_audio_signal(samples: _FloatArray) -> bool:
     """Return whether audio samples contain energy above the silence floor."""
     if samples.size == 0:
         return False
-    return float(np.max(np.abs(samples))) > AUDIO_SILENCE_PEAK
+    return float(np.max(np.abs(samples))) > media.AUDIO_SILENCE_PEAK
 
 
 def audio_features(
     samples: _FloatArray,
     *,
-    window_samples: int = AUDIO_WINDOW_SAMPLES,
-    band_count: int = AUDIO_BAND_COUNT,
-    band_width: int = AUDIO_BAND_WIDTH,
+    window_samples: int = media.AUDIO_WINDOW_SAMPLES,
+    band_count: int = media.AUDIO_BAND_COUNT,
+    band_width: int = media.AUDIO_BAND_WIDTH,
 ) -> _FloatArray:
     """Convert mono PCM samples into normalized spectral band vectors.
 
@@ -267,4 +295,4 @@ def combine_similarity(video_score: float, audio_score: float | None) -> float:
     if audio_score is None:
         return video
     audio = _clamp_score(audio_score)
-    return _clamp_score(VIDEO_WEIGHT * video + AUDIO_WEIGHT * audio)
+    return _clamp_score(media.VIDEO_WEIGHT * video + media.AUDIO_WEIGHT * audio)

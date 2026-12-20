@@ -9,11 +9,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from content_id.constants.media import (
-    AUDIO_MAX_SHIFT_WINDOWS,
-    TOTAL_TIMEOUT_SECONDS,
-    VIDEO_MAX_SHIFT_FRAMES,
-)
+from content_id.constants.media import TEMPORAL_SCALE_FACTORS, TOTAL_TIMEOUT_SECONDS
 from content_id.similarity.backend import (
     decode_audio_samples,
     decode_video_frames,
@@ -37,6 +33,36 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _video_similarity(
+    original_frames: NDArray[np.uint8],
+    candidate_frames: NDArray[np.uint8],
+) -> float:
+    """Return video similarity from decoded frames."""
+    return aligned_video_similarity(
+        video_features(original_frames),
+        video_features(candidate_frames),
+        max_shift=None,
+        scales=TEMPORAL_SCALE_FACTORS,
+    )
+
+
+def _audio_similarity(
+    original_samples: NDArray[np.float64] | None,
+    candidate_samples: NDArray[np.float64] | None,
+) -> float | None:
+    """Return audio similarity when both files contain audio, otherwise ``None``."""
+    if original_samples is None or candidate_samples is None:
+        return None
+    if not has_audio_signal(original_samples) or not has_audio_signal(candidate_samples):
+        return None
+    return aligned_similarity(
+        audio_features(original_samples),
+        audio_features(candidate_samples),
+        max_shift=None,
+        scales=TEMPORAL_SCALE_FACTORS,
+    )
+
+
 def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: str) -> float:
     """Compute deterministic content similarity for two media files.
 
@@ -58,26 +84,6 @@ def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: s
     candidate_samples = decode_audio_samples(ffmpeg_executable, candidate, deadline=deadline)
     if _file_sha256(original) == _file_sha256(candidate):
         return 1.0
-    video_score = aligned_video_similarity(
-        video_features(original_frames),
-        video_features(candidate_frames),
-        max_shift=VIDEO_MAX_SHIFT_FRAMES,
-    )
+    video_score = _video_similarity(original_frames, candidate_frames)
     audio_score = _audio_similarity(original_samples, candidate_samples)
     return combine_similarity(video_score, audio_score)
-
-
-def _audio_similarity(
-    original_samples: NDArray[np.float64] | None,
-    candidate_samples: NDArray[np.float64] | None,
-) -> float | None:
-    """Return audio similarity when both files contain audio, otherwise ``None``."""
-    if original_samples is None or candidate_samples is None:
-        return None
-    if not has_audio_signal(original_samples) or not has_audio_signal(candidate_samples):
-        return None
-    return aligned_similarity(
-        audio_features(original_samples),
-        audio_features(candidate_samples),
-        max_shift=AUDIO_MAX_SHIFT_WINDOWS,
-    )
