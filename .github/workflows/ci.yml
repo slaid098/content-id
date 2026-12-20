@@ -90,6 +90,26 @@ jobs:
       - name: Tests
         run: uv run pytest
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --all-groups
+
+      - name: E2E tests
+        run: uv run pytest -m e2e --no-cov
+
   # Единственный блокирующий аудит-шаг: `audit` остаётся WARN-only, а гейт
   # падает только на новых находках в файлах, изменённых против origin/main.
   # Движок закрытый, поэтому нужен секрет ENGINE_GIT_TOKEN; без него шаг
