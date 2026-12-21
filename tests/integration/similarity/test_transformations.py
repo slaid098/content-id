@@ -113,10 +113,14 @@ def _make_speed_and_independent(root: Path, original: Path) -> dict[str, Path]:
             second_map,
         ]
         clips[name] = _encode(root / f"{name}.mp4", args)
-    for name, seconds in (("partial_half", "6"), ("partial_half_plus", "6.5")):
+    partials = (
+        ("partial_half", "6", "6"),
+        ("partial_half_plus", "6.5", "5.5"),
+    )
+    for name, original_seconds, other_seconds in partials:
         graph = "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][a]"
-        args = ["-ss", "14", "-t", seconds, "-i", str(original)]
-        args += ["-ss", "0", "-t", seconds, "-i", str(clips["different"])]
+        args = ["-ss", "14", "-t", original_seconds, "-i", str(original)]
+        args += ["-ss", "0", "-t", other_seconds, "-i", str(clips["different"])]
         args += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]"]
         clips[name] = _encode(root / f"{name}.mp4", args)
     return clips
