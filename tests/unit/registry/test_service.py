@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from content_id.exceptions.cli import MediaAnalysisError
 from content_id.exceptions.registry import RegistryError
 from content_id.registry import service
 from content_id.registry.signature import build_signature
@@ -125,6 +126,26 @@ def _bucket_count(db_path: Path, record_id: str) -> int:
         connection.close()
     assert row is not None
     return int(row[0])
+
+
+def test_add_converts_oversized_fingerprint_to_media_analysis_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = _make_file(tmp_path / "long.mp4")
+    db_path = tmp_path / "registry.db"
+    oversized = MediaFingerprint(
+        format_version=1,
+        sha256="a" * 64,
+        patterns=np.zeros((4096, 1024), dtype=np.float64),
+        colors=np.zeros((4096, 3), dtype=np.float64),
+        contrast=np.zeros((4096,), dtype=np.float64),
+        audio=None,
+    )
+    _patch_extract(monkeypatch, {media: oversized})
+
+    with pytest.raises(MediaAnalysisError, match="cannot encode fingerprint"):
+        service.add_fingerprint(db_path, "long", media, ffmpeg_executable="/opt/ffmpeg")
+    assert not db_path.exists()
 
 
 def test_add_rejects_foreign_and_unsupported_databases_without_changes(

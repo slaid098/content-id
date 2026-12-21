@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from content_id.constants.media import FINGERPRINT_FORMAT_VERSION
+from content_id.exceptions.cli import MediaAnalysisError
 from content_id.exceptions.registry import RegistryError
 from content_id.exceptions.similarity import FingerprintFormatError
 from content_id.registry.db import (
@@ -86,7 +87,10 @@ def add_fingerprint(
     if not record_id.strip():
         raise RegistryError("id must not be empty")
     fingerprint = extract_fingerprint(file_path, ffmpeg_executable=ffmpeg_executable)
-    blob = encode_fingerprint(fingerprint)
+    try:
+        blob = encode_fingerprint(fingerprint)
+    except FingerprintFormatError as error:
+        raise MediaAnalysisError(f"cannot encode fingerprint: {error}") from error
     signature, buckets = build_signature(fingerprint)
     existed = db_path.exists()
     try:
