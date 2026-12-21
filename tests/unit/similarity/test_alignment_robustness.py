@@ -68,32 +68,39 @@ def test_aligned_video_similarity_handles_empty_features() -> None:
     assert aligned_video_similarity(constant, empty, max_shift=None) == 0.0
 
 
-def test_aligned_similarity_checks_deadline_and_sequence_limits() -> None:
-    base = np.eye(4, dtype=np.float64)
-    oversized = np.zeros((media.MAX_AUDIO_WINDOWS + 1, 4), dtype=np.float64)
+def test_aligned_similarity_checks_deadline_and_handles_long_sequences() -> None:
+    count = media.EXHAUSTIVE_MATCH_LIMIT + 32
+    generator = np.random.default_rng(7)
+    base = generator.random((count, 8))
+    base /= np.linalg.norm(base, axis=1, keepdims=True)
+    shifted = np.vstack([np.zeros((5, 8), dtype=np.float64), base])
+    scaled = np.zeros((int(round((count - 1) * 1.05)) + 1, 8), dtype=np.float64)
+    for index in range(count):
+        scaled[int(round(index * 1.05))] = base[index]
 
     with pytest.raises(MediaAnalysisError, match="timed out"):
         aligned_similarity(base, base, max_shift=None, deadline=time.monotonic() - 1.0)
-    with pytest.raises(MediaAnalysisError, match="limit"):
-        aligned_similarity(oversized, base, max_shift=None)
-    with pytest.raises(MediaAnalysisError, match="limit"):
-        aligned_similarity(base, oversized, max_shift=None)
+    assert aligned_similarity(base, shifted, max_shift=None) == pytest.approx(1.0)
+    assert aligned_similarity(base, scaled, max_shift=None, scales=(1.05,)) == pytest.approx(1.0)
 
 
-def test_aligned_video_similarity_checks_deadline_and_sequence_limits() -> None:
-    small = video_features(np.full((1, 4, 4, 3), 128, dtype=np.uint8))
-    count = media.MAX_VIDEO_FRAMES + 1
-    patterns = np.zeros((count, 16), dtype=np.float64)
-    oversized = (patterns, np.zeros((count, 3), dtype=np.float64), np.zeros(count))
+def test_aligned_video_similarity_checks_deadline_and_handles_long_sequences() -> None:
+    count = media.EXHAUSTIVE_MATCH_LIMIT + 4
+    row_grid, column_grid = np.mgrid[0:4, 0:4]
+    rows = row_grid[None, :, :]
+    columns = column_grid[None, :, :]
+    indices = np.arange(count)[:, None, None]
+    value = (columns * 37 + rows * 53 + indices * 29) % 255
+    frames = np.stack((value, (value * 3) % 255, (value * 7) % 255), axis=-1).astype(np.uint8)
+    features = video_features(frames)
+    shifted_frames = np.concatenate([np.zeros((3, 4, 4, 3), dtype=np.uint8), frames], axis=0)
+    shifted = video_features(shifted_frames)
 
     with pytest.raises(MediaAnalysisError, match="timed out"):
         aligned_video_similarity(
-            small,
-            small,
+            features,
+            features,
             max_shift=None,
             deadline=time.monotonic() - 1.0,
         )
-    with pytest.raises(MediaAnalysisError, match="limit"):
-        aligned_video_similarity(oversized, small, max_shift=None)
-    with pytest.raises(MediaAnalysisError, match="limit"):
-        aligned_video_similarity(small, oversized, max_shift=None)
+    assert aligned_video_similarity(features, shifted, max_shift=None) == pytest.approx(1.0)

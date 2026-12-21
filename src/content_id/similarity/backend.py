@@ -15,8 +15,6 @@ from content_id.constants.media import (
     ALLOWED_INPUT_FORMATS,
     ALLOWED_INPUT_PROTOCOLS,
     AUDIO_SAMPLE_RATE,
-    MAX_ANALYSIS_SECONDS,
-    MAX_VIDEO_FRAMES,
     VIDEO_FPS,
     VIDEO_HEIGHT,
     VIDEO_WIDTH,
@@ -94,6 +92,45 @@ def _input_arguments(path: Path) -> list[str]:
     ]
 
 
+def _video_arguments(path: Path) -> list[str]:
+    """Return FFmpeg arguments that decode sampled RGB video frames."""
+    video_filter = f"fps={VIDEO_FPS}:round=up,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=area"
+    return [
+        *_input_arguments(path),
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf",
+        video_filter,
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ]
+
+
+def _audio_arguments(path: Path) -> list[str]:
+    """Return FFmpeg arguments that decode mono PCM audio samples."""
+    return [
+        *_input_arguments(path),
+        "-map",
+        "0:a:0?",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        str(AUDIO_SAMPLE_RATE),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
+
+
 def decode_video_frames(executable: str, path: Path, *, deadline: float) -> NDArray[np.uint8]:
     """Decode sampled RGB frames from the first video stream.
 
@@ -108,33 +145,14 @@ def decode_video_frames(executable: str, path: Path, *, deadline: float) -> NDAr
     Raises:
         MediaAnalysisError: The file has no cleanly decodable video stream.
     """
-    video_filter = f"fps={VIDEO_FPS}:round=up,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=area"
-    arguments = [
-        *_input_arguments(path),
-        "-map",
-        "0:v:0",
-        "-an",
-        "-sn",
-        "-dn",
-        "-vf",
-        video_filter,
-        "-frames:v",
-        str(MAX_VIDEO_FRAMES + 1),
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "pipe:1",
-    ]
-    result = _run_ffmpeg(executable, arguments, timeout=remaining_timeout(deadline))
+    result = _run_ffmpeg(executable, _video_arguments(path), timeout=remaining_timeout(deadline))
     frame_size = VIDEO_WIDTH * VIDEO_HEIGHT * 3
     if result.returncode != 0 or result.stderr.strip() or not result.stdout:
         raise MediaAnalysisError(f"cannot decode video file: {path}")
     raw = np.frombuffer(result.stdout, dtype=np.uint8)
     if raw.size == 0 or raw.size % frame_size != 0:
         raise MediaAnalysisError(f"cannot decode video file: {path}")
-    count = raw.size // frame_size
-    return raw.reshape(count, VIDEO_HEIGHT, VIDEO_WIDTH, 3)
+    return raw.reshape(raw.size // frame_size, VIDEO_HEIGHT, VIDEO_WIDTH, 3)
 
 
 def _missing_audio_stream(stderr: bytes) -> bool:
@@ -158,24 +176,7 @@ def decode_audio_samples(
     Raises:
         MediaAnalysisError: An audio stream exists but cannot be decoded.
     """
-    arguments = [
-        *_input_arguments(path),
-        "-map",
-        "0:a:0?",
-        "-vn",
-        "-sn",
-        "-dn",
-        "-ac",
-        "1",
-        "-ar",
-        str(AUDIO_SAMPLE_RATE),
-        "-t",
-        f"{MAX_ANALYSIS_SECONDS + 1.0:.3f}",
-        "-f",
-        "s16le",
-        "pipe:1",
-    ]
-    result = _run_ffmpeg(executable, arguments, timeout=remaining_timeout(deadline))
+    result = _run_ffmpeg(executable, _audio_arguments(path), timeout=remaining_timeout(deadline))
     if result.returncode != 0:
         if _missing_audio_stream(result.stderr):
             return None
