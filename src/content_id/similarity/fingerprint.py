@@ -31,6 +31,11 @@ _UNIT_SCALE = 127.0
 _CONTRAST_SCALE = 100.0
 _MAX_CONTRAST = 655.35
 _ZLIB_LEVEL = 9
+_MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024
+_MAX_FRAMES = 8192
+_MAX_PATTERN_COLUMNS = 4096
+_MAX_AUDIO_ROWS = 8192
+_MAX_AUDIO_COLUMNS = 512
 
 
 def _quantize_unit(rows: _FloatArray) -> NDArray[np.int8]:
@@ -113,6 +118,35 @@ def encode_fingerprint(fingerprint: MediaFingerprint) -> bytes:
     return zlib.compress(b"".join(parts), level=_ZLIB_LEVEL)
 
 
+def _decompress_bounded(data: bytes) -> bytes:
+    """Decompress fingerprint bytes with a hard output size limit.
+
+    Raises:
+        FingerprintFormatError: The compressed stream is corrupt, truncated or too large.
+    """
+    decompressor = zlib.decompressobj()
+    try:
+        raw = decompressor.decompress(data, _MAX_DECOMPRESSED_BYTES + 1)
+    except zlib.error as error:
+        raise FingerprintFormatError("invalid fingerprint data: cannot decompress") from error
+    if len(raw) > _MAX_DECOMPRESSED_BYTES or decompressor.unconsumed_tail:
+        raise FingerprintFormatError("invalid fingerprint data: decompressed size exceeds limit")
+    if not decompressor.eof:
+        raise FingerprintFormatError("invalid fingerprint data: truncated compressed stream")
+    return raw
+
+
+def _validate_dimensions(frames: int, columns: int, audio_rows: int, audio_columns: int) -> None:
+    """Reject header dimensions outside supported fingerprint bounds."""
+    if (
+        frames > _MAX_FRAMES
+        or columns > _MAX_PATTERN_COLUMNS
+        or audio_rows > _MAX_AUDIO_ROWS
+        or audio_columns > _MAX_AUDIO_COLUMNS
+    ):
+        raise FingerprintFormatError("invalid fingerprint data: dimensions exceed limit")
+
+
 def _unpack_header(raw: bytes) -> tuple[int, str, int, int, int, int, bool]:
     """Validate and unpack the fingerprint header fields."""
     if len(raw) < _HEADER.size:
@@ -133,6 +167,7 @@ def _unpack_header(raw: bytes) -> tuple[int, str, int, int, int, int, bool]:
         raise FingerprintFormatError(f"unsupported fingerprint format version: {version}")
     if has_audio not in (0, 1):
         raise FingerprintFormatError("invalid fingerprint data: bad audio flag")
+    _validate_dimensions(int(frames), int(columns), int(audio_rows), int(audio_columns))
     return (
         int(version),
         sha_bytes.hex(),
@@ -156,13 +191,12 @@ def decode_fingerprint(data: bytes) -> MediaFingerprint:
     Raises:
         FingerprintFormatError: The data is corrupted or uses an unsupported version.
     """
-    try:
-        raw = zlib.decompress(data)
-    except zlib.error as error:
-        raise FingerprintFormatError("invalid fingerprint data: cannot decompress") from error
+    raw = _decompress_bounded(data)
     version, sha256, frames, columns, audio_rows, audio_columns, has_audio = _unpack_header(raw)
     audio_size = audio_rows * audio_columns if has_audio else 0
     expected = _HEADER.size + frames * columns + frames * 3 + frames * 2 + audio_size
+    if expected > _MAX_DECOMPRESSED_BYTES:
+        raise FingerprintFormatError("invalid fingerprint data: payload size exceeds limit")
     if len(raw) != expected:
         raise FingerprintFormatError("invalid fingerprint data: payload length mismatch")
     view = memoryview(raw)

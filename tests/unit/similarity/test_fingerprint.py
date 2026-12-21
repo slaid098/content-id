@@ -104,6 +104,22 @@ def test_decode_rejects_corrupted_payloads(payload: bytes) -> None:
         decode_fingerprint(payload)
 
 
+def test_decode_rejects_decompression_above_limit() -> None:
+    oversized = zlib.compress(b"\x00" * (5 * 1024 * 1024), level=9)
+
+    with pytest.raises(FingerprintFormatError, match="decompressed size exceeds limit"):
+        decode_fingerprint(oversized)
+
+
+def test_decode_rejects_header_dimensions_above_limit() -> None:
+    raw = bytearray(zlib.decompress(encode_fingerprint(_sample_fingerprint())))
+    # Header layout: magic (4), version (1), sha (32), then four uint32 fields.
+    raw[37:41] = (9000).to_bytes(4, "little")
+
+    with pytest.raises(FingerprintFormatError, match="dimensions exceed limit"):
+        decode_fingerprint(zlib.compress(bytes(raw)))
+
+
 def test_encode_rejects_malformed_shapes_and_digest() -> None:
     original = _sample_fingerprint()
     bad_colors = MediaFingerprint(
