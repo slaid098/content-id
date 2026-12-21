@@ -13,8 +13,9 @@ from content_id.constants.judge import (
     JUDGE_VERSION,
     VIDEO_FINGERPRINT_MATCH_CODE,
 )
-from content_id.judge import evaluate_verdict, unavailable_verdict
-from content_id.similarity import SimilarityScores
+from content_id.judge import unavailable_verdict
+from content_id.judge.service import evaluate_verdict
+from content_id.schemas.content_id.similarity import SimilarityScores
 
 VIDEO_FAILURE = {
     "code": "video_fingerprint_match",

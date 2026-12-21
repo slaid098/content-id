@@ -9,11 +9,8 @@ from pathlib import Path
 import imageio_ffmpeg
 import pytest
 
-from content_id.similarity import (
-    SimilarityScores,
-    compare_video_files,
-    compare_video_scores,
-)
+from content_id.schemas.content_id.similarity import SimilarityScores
+from content_id.similarity import compare_video_files, compare_video_scores
 
 pytestmark = pytest.mark.integration
 

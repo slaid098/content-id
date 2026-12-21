@@ -15,8 +15,9 @@ from content_id.constants.judge import (
     VIDEO_FINGERPRINT_MATCH_CODE,
     VIDEO_MATCH_THRESHOLD,
 )
+from content_id.schemas.content_id.similarity import SimilarityScores
 from content_id.schemas.content_id.verdict import JudgeFailure, JudgeResponse
-from content_id.similarity import SimilarityScores, compare_video_scores
+from content_id.similarity import compare_video_scores
 
 
 def _matches(score: float, threshold: float) -> bool:

@@ -111,3 +111,16 @@ reason = "CLI-библиотека без сервисного деплоя: com
 check_id = "docker_layout"
 path = "docker/prod/Dockerfile"
 reason = "CLI-библиотека без контейнерного деплоя: prod-образ не требуется"
+
+# Контракт issue #9: judge получает раздельные оценки только через дверь
+# similarity/__init__.py, не заходя во внутренние модули соседней капсулы.
+[[tool.audit.ignore]]
+check_id = "sibling_import"
+path = "src/content_id/judge/service.py"
+reason = "контракт issue #9: judge импортирует дверь similarity/__init__.py"
+
+# Критерий приёмки issue #9 закрепляет путь e2e-теста judge явно.
+[[tool.audit.ignore]]
+check_id = "tests_layout"
+path = "tests/e2e/test_judge_cli.py"
+reason = "путь закреплён критерием приёмки issue #9: tests/e2e/test_judge_cli.py"
