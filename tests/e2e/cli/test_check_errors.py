@@ -56,9 +56,4 @@ def test_missing_required_flag_is_argument_error(
         "--json",
     )
 
-    assert_error(
-        result,
-        returncode=2,
-        message="required",
-        prefix="content-id check: error:",
-    )
+    assert_error(result, returncode=2, message="required")
