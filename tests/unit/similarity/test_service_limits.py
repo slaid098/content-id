@@ -4,8 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from content_id.similarity import service
-from content_id.similarity.streaming import _FfmpegStreamError
+from content_id.similarity import backend, service
+from content_id.similarity.backend import _FfmpegStreamError
 
 
 def _video_chunks(count: int) -> list[np.ndarray]:
@@ -76,14 +76,12 @@ def test_compare_streams_features_for_different_files(
 def test_stream_audio_returns_nothing_when_stream_is_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from content_id.similarity import streaming
-
     def fake_output(*_args: object, **_kwargs: object) -> Iterator[bytes]:
         raise _FfmpegStreamError(234, b"Output file does not contain any stream\n")
         yield b""
 
-    monkeypatch.setattr(streaming, "_stream_output", fake_output)
+    monkeypatch.setattr(backend, "_stream_output", fake_output)
     path = tmp_path / "video-only.mp4"
     path.write_bytes(b"data")
-    chunks = list(streaming.stream_audio_samples("/bin/false", path, deadline=10.0))
+    chunks = list(backend.stream_audio_samples("/bin/false", path, deadline=10.0))
     assert chunks == []

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Callable
 from functools import partial
 
@@ -11,8 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from content_id.constants import media
-from content_id.exceptions.cli import MediaAnalysisError
-from content_id.similarity.correlation import _fft_score
+from content_id.similarity.correlation import _check_deadline, _fft_score
 
 _FloatArray = NDArray[np.float64]
 _IndexArray = NDArray[np.intp]
@@ -33,12 +31,6 @@ def _clamp_score(value: float) -> float:
     if not math.isfinite(value):
         return 0.0
     return min(1.0, max(0.0, value))
-
-
-def _check_deadline(deadline: float | None) -> None:
-    """Raise when the shared comparison deadline has expired."""
-    if deadline is not None and time.monotonic() >= deadline:
-        raise MediaAnalysisError("media analysis timed out")
 
 
 def _pool_patterns(patterns: _FloatArray, side: int) -> tuple[_FloatArray, int]:

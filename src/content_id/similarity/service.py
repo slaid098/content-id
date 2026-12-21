@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from content_id.constants.media import TEMPORAL_SCALE_FACTORS, TOTAL_TIMEOUT_SECONDS
 from content_id.exceptions.cli import MediaAnalysisError
+from content_id.similarity.backend import stream_audio_samples, stream_video_frames
 from content_id.similarity.features import (
     aligned_similarity,
     aligned_video_similarity,
@@ -19,7 +20,6 @@ from content_id.similarity.features import (
     has_audio_signal,
     video_features,
 )
-from content_id.similarity.streaming import stream_audio_samples, stream_video_frames
 
 _FloatArray = NDArray[np.float64]
 _VideoFeatures = tuple[_FloatArray, _FloatArray, _FloatArray]
