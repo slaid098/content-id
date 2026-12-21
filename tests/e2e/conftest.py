@@ -267,11 +267,12 @@ def assert_cli_error(
     *,
     returncode: int,
     message: str = "",
+    prefix: str = "content-id: error:",
 ) -> None:
     """Assert the CLI error contract: exact code, empty stdout, clean stderr."""
     assert result.returncode == returncode
     assert result.stdout == ""
-    assert "content-id: error:" in result.stderr
+    assert prefix in result.stderr
     assert "Traceback" not in result.stderr
     if message:
         assert message in result.stderr

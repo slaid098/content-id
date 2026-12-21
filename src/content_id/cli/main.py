@@ -120,11 +120,7 @@ def _build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(prog="content-id")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    check_parser = subparsers.add_parser(
-        "check",
-        prog="content-id",
-        help="compare original and candidate paths",
-    )
+    check_parser = subparsers.add_parser("check", help="compare original and candidate paths")
     check_parser.add_argument("--original", required=True, help="path to the original video")
     check_parser.add_argument("--candidate", required=True, help="path to the candidate video")
     check_parser.add_argument(
