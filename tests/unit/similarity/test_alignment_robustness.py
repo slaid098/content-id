@@ -1,6 +1,10 @@
+import time
+
 import numpy as np
 import pytest
 
+from content_id.constants import media
+from content_id.exceptions.cli import MediaAnalysisError
 from content_id.similarity.features import (
     aligned_similarity,
     aligned_video_similarity,
@@ -62,3 +66,34 @@ def test_aligned_video_similarity_handles_empty_features() -> None:
 
     assert aligned_video_similarity(empty, constant, max_shift=None) == 0.0
     assert aligned_video_similarity(constant, empty, max_shift=None) == 0.0
+
+
+def test_aligned_similarity_checks_deadline_and_sequence_limits() -> None:
+    base = np.eye(4, dtype=np.float64)
+    oversized = np.zeros((media.MAX_AUDIO_WINDOWS + 1, 4), dtype=np.float64)
+
+    with pytest.raises(MediaAnalysisError, match="timed out"):
+        aligned_similarity(base, base, max_shift=None, deadline=time.monotonic() - 1.0)
+    with pytest.raises(MediaAnalysisError, match="limit"):
+        aligned_similarity(oversized, base, max_shift=None)
+    with pytest.raises(MediaAnalysisError, match="limit"):
+        aligned_similarity(base, oversized, max_shift=None)
+
+
+def test_aligned_video_similarity_checks_deadline_and_sequence_limits() -> None:
+    small = video_features(np.full((1, 4, 4, 3), 128, dtype=np.uint8))
+    count = media.MAX_VIDEO_FRAMES + 1
+    patterns = np.zeros((count, 16), dtype=np.float64)
+    oversized = (patterns, np.zeros((count, 3), dtype=np.float64), np.zeros(count))
+
+    with pytest.raises(MediaAnalysisError, match="timed out"):
+        aligned_video_similarity(
+            small,
+            small,
+            max_shift=None,
+            deadline=time.monotonic() - 1.0,
+        )
+    with pytest.raises(MediaAnalysisError, match="limit"):
+        aligned_video_similarity(oversized, small, max_shift=None)
+    with pytest.raises(MediaAnalysisError, match="limit"):
+        aligned_video_similarity(small, oversized, max_shift=None)

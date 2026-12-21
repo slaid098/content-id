@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from content_id.constants.media import TOTAL_TIMEOUT_SECONDS
+from content_id.constants.media import MAX_VIDEO_FRAMES, TOTAL_TIMEOUT_SECONDS
 from content_id.exceptions.cli import MediaAnalysisError
 from content_id.similarity.backend import (
     decode_audio_samples,
@@ -170,3 +170,8 @@ def test_decode_restricts_protocols_and_formats(
     assert "hls" not in formats
     assert "concat" not in formats
     assert "dash" not in formats
+    if kind == "video":
+        frames_index = captured.index("-frames:v")
+        assert captured[frames_index + 1] == str(MAX_VIDEO_FRAMES + 1)
+    else:
+        assert "-t" in captured

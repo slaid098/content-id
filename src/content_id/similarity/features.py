@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import math
+import time
+from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
 
 from content_id.constants import media
+from content_id.exceptions.cli import MediaAnalysisError
 
 _FloatArray = NDArray[np.float64]
-_BoolArray = NDArray[np.bool_]
 _Uint8Array = NDArray[np.uint8]
+_IndexArray = NDArray[np.intp]
 _VideoFeatures = tuple[_FloatArray, _FloatArray, _FloatArray]
 _TemporalScales = tuple[float, ...]
+_OverlapScorer = Callable[[_IndexArray, _IndexArray], float]
 
 
 def _normalize_rows(matrix: _FloatArray) -> _FloatArray:
@@ -85,58 +90,43 @@ def _flip_patterns(patterns: _FloatArray, grid: int) -> _FloatArray:
     return _normalize_rows(mirrored.reshape(patterns.shape[0], grid * grid))
 
 
-def _video_frame_weights(
-    first: _VideoFeatures, second: _VideoFeatures
-) -> tuple[_FloatArray, _BoolArray, _BoolArray]:
-    """Return color similarity and flat-frame flags for every frame pair."""
-    _, colors_a, contrast_a = first
-    _, colors_b, contrast_b = second
-    difference = np.max(np.abs(colors_a[:, None, :] - colors_b[None, :, :]), axis=2) / 255.0
-    color_similarity = np.clip(1.0 - difference, 0.0, 1.0) ** 2
-    flat_a = contrast_a <= media.FLAT_CONTRAST_THRESHOLD
-    flat_b = contrast_b <= media.FLAT_CONTRAST_THRESHOLD
-    return color_similarity, flat_a, flat_b
+def _check_deadline(deadline: float | None) -> None:
+    """Raise when the shared comparison deadline has expired."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise MediaAnalysisError("media analysis timed out")
 
 
-def _frame_similarity_matrix(
-    patterns_a: _FloatArray,
-    patterns_b: _FloatArray,
-    color_similarity: _FloatArray,
-    flat_a: _BoolArray,
-    flat_b: _BoolArray,
-) -> _FloatArray:
-    """Combine pattern cosine, color similarity and flat-frame rules."""
-    cosine = np.clip(patterns_a @ patterns_b.T, 0.0, 1.0)
-    both_flat = flat_a[:, None] & flat_b[None, :]
-    either_flat = (flat_a[:, None] | flat_b[None, :]) & ~both_flat
-    pattern_similarity = np.where(both_flat, 1.0, np.where(either_flat, 0.0, cosine))
-    return np.clip(pattern_similarity * color_similarity, 0.0, 1.0)
-
-
-def _aligned_matrix_score(
-    matrix: _FloatArray,
+def _aligned_stream_score(
+    first_count: int,
+    second_count: int,
     *,
     max_shift: int | None,
     scales: _TemporalScales,
     min_overlap_ratio: float,
+    score_overlap: _OverlapScorer,
+    deadline: float | None,
 ) -> float:
-    """Return the best mean score over time shifts and speed scales."""
-    first_count, second_count = matrix.shape
+    """Return the best mean overlap score over time shifts and speed scales."""
+    _check_deadline(deadline)
+    if first_count == 0 or second_count == 0:
+        return 0.0
     min_overlap = max(1, math.ceil(min(first_count, second_count) * min_overlap_ratio))
     first_indices = np.arange(first_count)
     best = 0.0
     for scale in scales:
         scaled = np.rint(first_indices * scale).astype(int)
-        if max_shift is None:
-            offsets = range(-int(scaled.max()), second_count)
-        else:
-            offsets = range(-max_shift, max_shift + 1)
+        offsets = (
+            range(-int(scaled.max()), second_count)
+            if max_shift is None
+            else range(-max_shift, max_shift + 1)
+        )
         for offset in offsets:
+            _check_deadline(deadline)
             second_indices = scaled + offset
             valid = (second_indices >= 0) & (second_indices < second_count)
             if int(valid.sum()) < min_overlap:
                 continue
-            score = float(matrix[first_indices[valid], second_indices[valid]].mean())
+            score = score_overlap(first_indices[valid], second_indices[valid])
             if score > best:
                 best = score
     return _clamp_score(best)
@@ -149,29 +139,50 @@ def aligned_similarity(
     max_shift: int | None,
     min_overlap_ratio: float = media.MIN_OVERLAP_RATIO,
     scales: _TemporalScales = (1.0,),
+    deadline: float | None = None,
 ) -> float:
-    """Compute the best average cosine similarity over time shifts and scales.
+    """Compute best average cosine similarity over shifts and scales.
 
-    Args:
-        first: Normalized feature rows of the first sequence.
-        second: Normalized feature rows of the second sequence.
-        max_shift: Maximum shift in steps, in both directions; ``None`` searches
-            all shifts that satisfy the overlap threshold.
-        min_overlap_ratio: Minimum shared length relative to the shorter input.
-        scales: Temporal resampling factors for speed-changed candidates.
-
-    Returns:
-        Finite similarity in ``0..1``; zero when no valid overlap exists.
+    Raises MediaAnalysisError when the deadline expires or limits are exceeded.
     """
+    if first.shape[0] > media.MAX_AUDIO_WINDOWS or second.shape[0] > media.MAX_AUDIO_WINDOWS:
+        raise MediaAnalysisError("media duration exceeds analysis limit")
     if first.shape[0] == 0 or second.shape[0] == 0:
         return 0.0
-    matrix = np.clip(first @ second.T, 0.0, 1.0)
-    return _aligned_matrix_score(
-        matrix,
+
+    def score_overlap(first_idx: _IndexArray, second_idx: _IndexArray) -> float:
+        dots = np.sum(first[first_idx] * second[second_idx], axis=1)
+        return float(np.mean(np.clip(dots, 0.0, 1.0)))
+
+    return _aligned_stream_score(
+        first.shape[0],
+        second.shape[0],
         max_shift=max_shift,
         scales=scales,
         min_overlap_ratio=min_overlap_ratio,
+        score_overlap=score_overlap,
+        deadline=deadline,
     )
+
+
+def _video_overlap_score(
+    first: _VideoFeatures,
+    second: _VideoFeatures,
+    patterns_a: _FloatArray,
+    patterns_b: _FloatArray,
+    first_idx: _IndexArray,
+    second_idx: _IndexArray,
+) -> float:
+    """Score aligned video frames without materializing a score matrix."""
+    _, colors_a, contrast_a = first
+    _, colors_b, contrast_b = second
+    cosine = np.clip(np.sum(patterns_a[first_idx] * patterns_b[second_idx], axis=1), 0.0, 1.0)
+    difference = np.max(np.abs(colors_a[first_idx] - colors_b[second_idx]), axis=1) / 255.0
+    color_similarity = np.clip(1.0 - difference, 0.0, 1.0) ** 2
+    flat_a = contrast_a[first_idx] <= media.FLAT_CONTRAST_THRESHOLD
+    flat_b = contrast_b[second_idx] <= media.FLAT_CONTRAST_THRESHOLD
+    pattern_similarity = np.where(flat_a & flat_b, 1.0, np.where(flat_a | flat_b, 0.0, cosine))
+    return float(np.mean(np.clip(pattern_similarity * color_similarity, 0.0, 1.0)))
 
 
 def aligned_video_similarity(
@@ -181,25 +192,18 @@ def aligned_video_similarity(
     max_shift: int | None,
     min_overlap_ratio: float = media.MIN_OVERLAP_RATIO,
     scales: _TemporalScales = (1.0,),
+    deadline: float | None = None,
 ) -> float:
-    """Compute the best average video similarity across transforms and shifts.
+    """Compute best average video similarity across transforms and shifts.
 
-    Args:
-        first: Video features of the first sequence from :func:`video_features`.
-        second: Video features of the second sequence.
-        max_shift: Maximum shift in frames, in both directions; ``None`` searches
-            all shifts that satisfy the overlap threshold.
-        min_overlap_ratio: Minimum shared length relative to the shorter input.
-        scales: Temporal resampling factors for speed-changed candidates.
-
-    Returns:
-        Finite similarity in ``0..1``; zero when no valid overlap exists.
+    Raises MediaAnalysisError when the deadline expires or limits are exceeded.
     """
     patterns_a = first[0]
     patterns_b = second[0]
+    if patterns_a.shape[0] > media.MAX_VIDEO_FRAMES or patterns_b.shape[0] > media.MAX_VIDEO_FRAMES:
+        raise MediaAnalysisError("media duration exceeds analysis limit")
     if patterns_a.shape[0] == 0 or patterns_b.shape[0] == 0:
         return 0.0
-    color_similarity, flat_a, flat_b = _video_frame_weights(first, second)
     side = int(round(math.sqrt(patterns_a.shape[1])))
     candidates: tuple[tuple[_FloatArray, _FloatArray, float], ...]
     if side * side == patterns_a.shape[1] == patterns_b.shape[1]:
@@ -220,15 +224,16 @@ def aligned_video_similarity(
     else:
         candidates = ((_normalize_rows(patterns_a), _normalize_rows(patterns_b), 1.0),)
     best = 0.0
-    for patterns_first, patterns_second, weight in candidates:
-        matrix = _frame_similarity_matrix(
-            patterns_first, patterns_second, color_similarity, flat_a, flat_b
-        )
-        score = _aligned_matrix_score(
-            matrix,
+    for pattern_a, pattern_b, weight in candidates:
+        score_overlap = partial(_video_overlap_score, first, second, pattern_a, pattern_b)
+        score = _aligned_stream_score(
+            patterns_a.shape[0],
+            patterns_b.shape[0],
             max_shift=max_shift,
             scales=scales,
             min_overlap_ratio=min_overlap_ratio,
+            score_overlap=score_overlap,
+            deadline=deadline,
         )
         best = max(best, score * weight)
     return _clamp_score(best)
@@ -282,15 +287,7 @@ def _clamp_score(value: float) -> float:
 
 
 def combine_similarity(video_score: float, audio_score: float | None) -> float:
-    """Combine video and optional audio similarity into one value in ``0..1``.
-
-    Args:
-        video_score: Video similarity score.
-        audio_score: Audio similarity score, or ``None`` when audio is absent.
-
-    Returns:
-        Finite combined similarity clamped to ``0..1``.
-    """
+    """Combine video and optional audio similarity into a finite value in ``0..1``."""
     video = _clamp_score(video_score)
     if audio_score is None:
         return video
