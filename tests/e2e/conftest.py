@@ -22,6 +22,15 @@ SOURCE_SECONDS = 20
 
 ENTRYPOINTS = ("console", "module")
 CHECK_KEYS = {"schema_version", "available", "checked", "similarity", "reason"}
+JUDGE_KEYS = {
+    "schema_version",
+    "judge_version",
+    "available",
+    "checked",
+    "passed",
+    "failures",
+    "reason",
+}
 
 Entrypoint = Literal["console", "module"]
 
@@ -238,6 +247,72 @@ def generate_media(root: Path) -> dict[str, Path]:
     return media
 
 
+def _generate_judge_clips(root: Path, original: Path, different: Path) -> dict[str, Path]:
+    video_only = root / "video_only.mp4"
+    audio_only = root / "audio_only.mp4"
+    silent_track = root / "silent_track.mp4"
+    make_clip(
+        video_only,
+        [
+            "-i",
+            str(original),
+            "-i",
+            str(different),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+        ],
+    )
+    make_clip(
+        audio_only,
+        [
+            "-i",
+            str(different),
+            "-i",
+            str(original),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+        ],
+    )
+    make_clip(
+        silent_track,
+        [
+            "-i",
+            str(original),
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-t",
+            str(SOURCE_SECONDS),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+        ],
+    )
+    return {
+        "video_only": video_only,
+        "audio_only": audio_only,
+        "silent_track": silent_track,
+    }
+
+
 def parse_json_result(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     """Assert the successful compact JSON contract and return the payload."""
     assert result.returncode == 0
@@ -248,6 +323,20 @@ def parse_json_result(result: subprocess.CompletedProcess[str]) -> dict[str, Any
     payload = json.loads(lines[0])
     assert isinstance(payload, dict)
     assert set(payload) == CHECK_KEYS
+    assert lines[0] == json.dumps(payload, separators=(",", ":"))
+    return payload
+
+
+def parse_judge_json_result(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+    """Assert the successful compact judge JSON contract and return the payload."""
+    assert result.returncode == 0
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert len(lines) == 1
+    assert result.stdout == f"{lines[0]}\n"
+    payload = json.loads(lines[0])
+    assert isinstance(payload, dict)
+    assert set(payload) == JUDGE_KEYS
     assert lines[0] == json.dumps(payload, separators=(",", ":"))
     return payload
 
@@ -284,6 +373,22 @@ def e2e_media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     return generate_media(tmp_path_factory.mktemp("e2e-media"))
 
 
+@pytest.fixture(scope="session")
+def judge_media(
+    e2e_media: dict[str, Path], tmp_path_factory: pytest.TempPathFactory
+) -> dict[str, Path]:
+    """Provide the shared media set plus judge-specific derived clips."""
+    media = dict(e2e_media)
+    media.update(
+        _generate_judge_clips(
+            tmp_path_factory.mktemp("e2e-judge-media"),
+            e2e_media["original"],
+            e2e_media["different"],
+        )
+    )
+    return media
+
+
 @pytest.fixture(params=ENTRYPOINTS)
 def entrypoint(request: pytest.FixtureRequest) -> Entrypoint:
     """Run each test against the console script and module entry points."""
@@ -300,6 +405,12 @@ def run_cli() -> Callable[..., subprocess.CompletedProcess[str]]:
 def parse_json() -> Callable[[subprocess.CompletedProcess[str]], dict[str, Any]]:
     """Expose the compact JSON result parser."""
     return parse_json_result
+
+
+@pytest.fixture
+def parse_judge_json() -> Callable[[subprocess.CompletedProcess[str]], dict[str, Any]]:
+    """Expose the compact judge JSON result parser."""
+    return parse_judge_json_result
 
 
 @pytest.fixture

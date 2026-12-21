@@ -9,7 +9,8 @@ from pathlib import Path
 import imageio_ffmpeg
 import pytest
 
-from content_id.similarity import compare_video_files
+from content_id.schemas.content_id.similarity import SimilarityScores
+from content_id.similarity import compare_video_files, compare_video_scores
 
 pytestmark = pytest.mark.integration
 
@@ -582,6 +583,44 @@ def test_cli_rejects_playlist_and_concat_inputs(media: dict[str, Path], key: str
     assert result.stdout == ""
     assert "cannot decode video file" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_separate_scores_preserve_identical_video_and_audio(media: dict[str, Path]) -> None:
+    scores = compare_video_scores(
+        media["original"],
+        media["identical"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert scores == SimilarityScores(video=1.0, audio=1.0)
+
+
+def test_separate_scores_omit_audio_without_signal(media: dict[str, Path]) -> None:
+    scores = compare_video_scores(
+        media["silent"],
+        media["silent"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert scores == SimilarityScores(video=1.0, audio=None)
+
+
+def test_separate_scores_combine_to_existing_similarity(media: dict[str, Path]) -> None:
+    scores = compare_video_scores(
+        media["original"],
+        media["reencoded"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+    combined = compare_video_files(
+        media["original"],
+        media["reencoded"],
+        ffmpeg_executable=_ffmpeg(),
+    )
+
+    assert scores.audio is not None
+    assert math.isfinite(scores.video)
+    assert math.isfinite(scores.audio)
+    assert combined == pytest.approx(0.7 * scores.video + 0.3 * scores.audio)
 
 
 def test_cli_without_ffmpeg_reports_unavailable(media: dict[str, Path], tmp_path: Path) -> None:
