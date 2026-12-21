@@ -101,6 +101,11 @@ check_id = "logging_style"
 path = "src/content_id/cli/main.py"
 reason = "stdout/stderr — контракт CLI (JSON и ошибки аргументов), не логи"
 
+[[tool.audit.ignore]]
+check_id = "logging_style"
+path = "src/content_id/cli/output.py"
+reason = "stdout/stderr — контракт CLI (JSON, строки ответов и ошибки), не логи"
+
 # CLI-библиотека не публикует сервис и не собирается в контейнер.
 [[tool.audit.ignore]]
 check_id = "docker_layout"
@@ -119,8 +124,28 @@ check_id = "sibling_import"
 path = "src/content_id/judge/service.py"
 reason = "контракт issue #9: judge импортирует дверь similarity/__init__.py"
 
+# Контракт issue #10: registry работает с отпечатками только через дверь
+# similarity/__init__.py, не заходя во внутренние модули соседней капсулы.
+[[tool.audit.ignore]]
+check_id = "sibling_import"
+path = "src/content_id/registry/service.py"
+reason = "контракт issue #10: registry импортирует дверь similarity/__init__.py"
+
+# Контракт issue #10: SQLite-реестр — капсула registry на stdlib sqlite3;
+# отдельного слоя db/ в CLI-библиотеке нет, соединение принадлежит капсуле.
+[[tool.audit.ignore]]
+check_id = "db_connection_drift"
+path = "src/content_id/registry/db.py"
+reason = "контракт issue #10: SQLite-соединение реестра живёт в капсуле registry, слоя db/ нет"
+
 # Критерий приёмки issue #9 закрепляет путь e2e-теста judge явно.
 [[tool.audit.ignore]]
 check_id = "tests_layout"
 path = "tests/e2e/test_judge_cli.py"
 reason = "путь закреплён критерием приёмки issue #9: tests/e2e/test_judge_cli.py"
+
+# Критерий приёмки issue #10 закрепляет путь e2e-теста реестра явно.
+[[tool.audit.ignore]]
+check_id = "tests_layout"
+path = "tests/e2e/test_registry_cli.py"
+reason = "путь закреплён критерием приёмки issue #10: tests/e2e/test_registry_cli.py"
