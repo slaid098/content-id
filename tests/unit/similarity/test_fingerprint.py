@@ -111,6 +111,47 @@ def test_decode_rejects_decompression_above_limit() -> None:
         decode_fingerprint(oversized)
 
 
+def test_encode_rejects_dimensions_and_payload_above_decode_limits() -> None:
+    oversized_frame = MediaFingerprint(
+        format_version=FINGERPRINT_FORMAT_VERSION,
+        sha256="e" * 64,
+        patterns=np.zeros((1, 4097), dtype=np.float64),
+        colors=np.zeros((1, 3), dtype=np.float64),
+        contrast=np.zeros((1,), dtype=np.float64),
+        audio=None,
+    )
+    oversized_payload = MediaFingerprint(
+        format_version=FINGERPRINT_FORMAT_VERSION,
+        sha256="f" * 64,
+        patterns=np.zeros((4096, 1024), dtype=np.float64),
+        colors=np.zeros((4096, 3), dtype=np.float64),
+        contrast=np.zeros((4096,), dtype=np.float64),
+        audio=None,
+    )
+
+    with pytest.raises(FingerprintFormatError, match="dimensions exceed limit"):
+        encode_fingerprint(oversized_frame)
+    with pytest.raises(FingerprintFormatError, match="payload exceeds maximum size"):
+        encode_fingerprint(oversized_payload)
+
+
+def test_encode_and_decode_roundtrip_at_payload_boundary() -> None:
+    frames, columns = 1022, 4096
+    fingerprint = MediaFingerprint(
+        format_version=FINGERPRINT_FORMAT_VERSION,
+        sha256="9" * 64,
+        patterns=np.zeros((frames, columns), dtype=np.float64),
+        colors=np.zeros((frames, 3), dtype=np.float64),
+        contrast=np.zeros((frames,), dtype=np.float64),
+        audio=None,
+    )
+
+    restored = decode_fingerprint(encode_fingerprint(fingerprint))
+
+    assert restored.patterns.shape == (frames, columns)
+    assert restored.colors.shape == (frames, 3)
+
+
 def test_decode_rejects_header_dimensions_above_limit() -> None:
     raw = bytearray(zlib.decompress(encode_fingerprint(_sample_fingerprint())))
     # Header layout: magic (4), version (1), sha (32), then four uint32 fields.

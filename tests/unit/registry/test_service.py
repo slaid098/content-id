@@ -127,6 +127,57 @@ def _bucket_count(db_path: Path, record_id: str) -> int:
     return int(row[0])
 
 
+def test_add_rejects_foreign_and_unsupported_databases_without_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = _make_file(tmp_path / "media.mp4")
+    _patch_extract(monkeypatch, {media: _fingerprint(sha256="a" * 64)})
+    foreign = tmp_path / "foreign.db"
+    connection = sqlite3.connect(foreign)
+    try:
+        connection.execute("CREATE TABLE other (value TEXT)")
+        connection.execute("INSERT INTO other VALUES ('keep')")
+        connection.commit()
+    finally:
+        connection.close()
+    foreign_before = foreign.read_bytes()
+
+    with pytest.raises(RegistryError, match="not a content-id registry"):
+        service.add_fingerprint(foreign, "clip", media, ffmpeg_executable="/opt/ffmpeg")
+    assert foreign.read_bytes() == foreign_before
+
+    registry = tmp_path / "registry.db"
+    service.add_fingerprint(registry, "clip", media, ffmpeg_executable="/opt/ffmpeg")
+    connection = sqlite3.connect(registry)
+    try:
+        connection.execute("UPDATE fingerprints SET format_version = 99 WHERE id = 'clip'")
+        connection.commit()
+    finally:
+        connection.close()
+    registry_before = registry.read_bytes()
+
+    with pytest.raises(RegistryError, match="unsupported fingerprint format version: 99"):
+        service.add_fingerprint(registry, "second", media, ffmpeg_executable="/opt/ffmpeg")
+    assert registry.read_bytes() == registry_before
+
+
+def test_match_accepts_top_larger_than_sqlite_integer_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = _make_file(tmp_path / "media.mp4")
+    candidate = _make_file(tmp_path / "candidate.mp4")
+    db_path = tmp_path / "registry.db"
+    _patch_extract(monkeypatch, {media: _fingerprint(sha256="a" * 64)})
+    service.add_fingerprint(db_path, "clip", media, ffmpeg_executable="/opt/ffmpeg")
+    _patch_extract(monkeypatch, {candidate: _fingerprint(sha256="b" * 64)})
+
+    matches = service.match_fingerprint(
+        db_path, candidate, ffmpeg_executable="/opt/ffmpeg", top=10**20
+    )
+
+    assert [item["id"] for item in matches] == ["clip"]
+
+
 def test_remove_is_idempotent_and_cleans_buckets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -77,6 +77,32 @@ def test_index_add_and_match_identical_prints_exact_json_and_human(
     )
 
 
+def test_match_accepts_top_above_sqlite_integer_limit(
+    entrypoint, e2e_media, run_cli, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "registry.db"
+    _index(run_cli, entrypoint, db_path, "orig", e2e_media["original"])
+
+    result = run_cli(
+        entrypoint,
+        "match",
+        "--db",
+        str(db_path),
+        "--file",
+        str(e2e_media["identical"]),
+        "--top",
+        str(10**20),
+        "--json",
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert result.stdout == (
+        '{"schema_version":1,"available":true,"checked":true,"matches":'
+        '[{"id":"orig","similarity":1.0}],"reason":null}\n'
+    )
+
+
 def test_duplicate_digests_are_both_returned_sorted_by_id(
     entrypoint, e2e_media, run_cli, parse_human, tmp_path: Path
 ) -> None:

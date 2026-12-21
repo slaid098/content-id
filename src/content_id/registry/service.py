@@ -27,6 +27,7 @@ from content_id.similarity import (
 
 _PROBE_LIMIT = 64
 _SHORTLIST_LIMIT = 12
+_MAX_SQL_LIMIT = 2**63 - 1
 _UPSERT_SQL = (
     "INSERT INTO fingerprints (id, format_version, sha256, signature, fingerprint) "
     "VALUES (?, ?, ?, ?, ?) "
@@ -87,12 +88,16 @@ def add_fingerprint(
     fingerprint = extract_fingerprint(file_path, ffmpeg_executable=ffmpeg_executable)
     blob = encode_fingerprint(fingerprint)
     signature, buckets = build_signature(fingerprint)
+    existed = db_path.exists()
     try:
-        connection = connect_writable(db_path, create=True)
+        connection = connect_writable(db_path, create=not existed)
         try:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                create_schema(connection)
+                if existed:
+                    ensure_initialized(connection)
+                else:
+                    create_schema(connection)
                 connection.execute(
                     _UPSERT_SQL,
                     (
@@ -190,7 +195,8 @@ def _select_shortlist(
         if record_id not in selected:
             selected.append(record_id)
     if len(selected) < limit:
-        rows = connection.execute(_SELECT_IDS_ORDERED_SQL, (limit,)).fetchall()
+        sql_limit = min(limit, _MAX_SQL_LIMIT)
+        rows = connection.execute(_SELECT_IDS_ORDERED_SQL, (sql_limit,)).fetchall()
         for (record_id,) in rows:
             if len(selected) >= limit:
                 break

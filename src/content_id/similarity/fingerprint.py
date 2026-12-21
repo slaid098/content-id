@@ -61,10 +61,17 @@ def _validate_fingerprint_shapes(fingerprint: MediaFingerprint) -> tuple[int, in
     if fingerprint.contrast.shape != (frames,):
         raise FingerprintFormatError("fingerprint contrast shape does not match frames")
     if fingerprint.audio is None:
-        return frames, columns, 0, 0
-    if fingerprint.audio.ndim != 2:
-        raise FingerprintFormatError("fingerprint audio must be a matrix")
-    return frames, columns, int(fingerprint.audio.shape[0]), int(fingerprint.audio.shape[1])
+        audio_rows, audio_columns = 0, 0
+    else:
+        if fingerprint.audio.ndim != 2:
+            raise FingerprintFormatError("fingerprint audio must be a matrix")
+        audio_rows = int(fingerprint.audio.shape[0])
+        audio_columns = int(fingerprint.audio.shape[1])
+    _validate_dimensions(frames, columns, audio_rows, audio_columns)
+    payload_size = _HEADER.size + frames * (columns + 5) + audio_rows * audio_columns
+    if payload_size > _MAX_DECOMPRESSED_BYTES:
+        raise FingerprintFormatError("fingerprint payload exceeds maximum size")
+    return frames, columns, audio_rows, audio_columns
 
 
 def _encode_sha256(digest: str) -> bytes:
