@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,14 @@ from content_id.similarity.features import (
 
 _FloatArray = NDArray[np.float64]
 _VideoFeatures = tuple[_FloatArray, _FloatArray, _FloatArray]
+
+
+@dataclass(frozen=True)
+class SimilarityScores:
+    """Separate video and optional audio similarity scores for two files."""
+
+    video: float
+    audio: float | None
 
 
 def _file_sha256(path: Path) -> str:
@@ -92,6 +101,48 @@ def _audio_similarity(
     )
 
 
+def _compute_scores(
+    original: Path,
+    candidate: Path,
+    *,
+    ffmpeg_executable: str,
+) -> SimilarityScores:
+    """Decode both files once and return separate video and audio scores."""
+    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    original_video = _decode_video_features(ffmpeg_executable, original, deadline)
+    candidate_video = _decode_video_features(ffmpeg_executable, candidate, deadline)
+    original_audio = _decode_audio_features(ffmpeg_executable, original, deadline)
+    candidate_audio = _decode_audio_features(ffmpeg_executable, candidate, deadline)
+    if _file_sha256(original) == _file_sha256(candidate):
+        audio_matched = original_audio is not None and candidate_audio is not None
+        return SimilarityScores(video=1.0, audio=1.0 if audio_matched else None)
+    video_score = _video_similarity(original_video, candidate_video, deadline)
+    audio_score = _audio_similarity(original_audio, candidate_audio, deadline)
+    return SimilarityScores(video=video_score, audio=audio_score)
+
+
+def compare_video_scores(
+    original: Path,
+    candidate: Path,
+    *,
+    ffmpeg_executable: str,
+) -> SimilarityScores:
+    """Compute separate video and optional audio similarity scores.
+
+    Args:
+        original: Path to the original video.
+        candidate: Path to the candidate video.
+        ffmpeg_executable: Path to an executable FFmpeg binary.
+
+    Returns:
+        Separate video score and optional audio score for comparable audio.
+
+    Raises:
+        MediaAnalysisError: Either file cannot be decoded as video or audio.
+    """
+    return _compute_scores(original, candidate, ffmpeg_executable=ffmpeg_executable)
+
+
 def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: str) -> float:
     """Compute deterministic content similarity for two media files.
 
@@ -106,13 +157,7 @@ def compare_video_files(original: Path, candidate: Path, *, ffmpeg_executable: s
     Raises:
         MediaAnalysisError: Either file cannot be decoded as video or audio.
     """
-    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
-    original_video = _decode_video_features(ffmpeg_executable, original, deadline)
-    candidate_video = _decode_video_features(ffmpeg_executable, candidate, deadline)
-    original_audio = _decode_audio_features(ffmpeg_executable, original, deadline)
-    candidate_audio = _decode_audio_features(ffmpeg_executable, candidate, deadline)
-    if _file_sha256(original) == _file_sha256(candidate):
+    scores = _compute_scores(original, candidate, ffmpeg_executable=ffmpeg_executable)
+    if scores.video == 1.0 and scores.audio in (None, 1.0):
         return 1.0
-    video_score = _video_similarity(original_video, candidate_video, deadline)
-    audio_score = _audio_similarity(original_audio, candidate_audio, deadline)
-    return combine_similarity(video_score, audio_score)
+    return combine_similarity(scores.video, scores.audio)

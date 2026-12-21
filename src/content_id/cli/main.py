@@ -12,7 +12,9 @@ from typing import cast
 
 from content_id.constants.cli import FFMPEG_UNAVAILABLE_REASON
 from content_id.exceptions.cli import CliArgumentError, MediaAnalysisError
+from content_id.judge import judge_video_files, unavailable_verdict
 from content_id.schemas.content_id.response import CheckResponse
+from content_id.schemas.content_id.verdict import JudgeResponse
 from content_id.similarity import compare_video_files, resolve_ffmpeg
 
 
@@ -72,6 +74,30 @@ def _emit(response: CheckResponse, *, json_output: bool) -> None:
         print(_format_human(response))
 
 
+def _format_judge_human(response: JudgeResponse) -> str:
+    passed = "null" if response["passed"] is None else str(response["passed"]).lower()
+    failures = (
+        ",".join(failure["code"] for failure in response["failures"])
+        if response["failures"]
+        else "[]"
+    )
+    reason = "null" if response["reason"] is None else response["reason"]
+    available = str(response["available"]).lower()
+    checked = str(response["checked"]).lower()
+    return (
+        f"content-id: available={available} checked={checked} passed={passed} "
+        f"failures={failures} judge_version={response['judge_version']} reason={reason}"
+    )
+
+
+def _emit_judge(response: JudgeResponse, *, json_output: bool) -> None:
+    """Print the judge verdict in the requested output format."""
+    if json_output:
+        print(json.dumps(response, separators=(",", ":")))
+    else:
+        print(_format_judge_human(response))
+
+
 def _validate_args(args: argparse.Namespace) -> None:
     errors = [
         error
@@ -85,12 +111,19 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise CliArgumentError(errors)
 
 
-def _run_check(args: argparse.Namespace) -> int:
+def _paths_valid(args: argparse.Namespace) -> bool:
+    """Validate input paths and report argument errors to stderr."""
     try:
         _validate_args(args)
     except CliArgumentError as error:
         for message in error.messages:
             print(f"content-id: error: {message}", file=sys.stderr)
+        return False
+    return True
+
+
+def _run_check(args: argparse.Namespace) -> int:
+    if not _paths_valid(args):
         return 2
 
     ffmpeg = resolve_ffmpeg()
@@ -112,6 +145,29 @@ def _run_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_judge(args: argparse.Namespace) -> int:
+    if not _paths_valid(args):
+        return 2
+
+    ffmpeg = resolve_ffmpeg()
+    if ffmpeg is None:
+        _emit_judge(unavailable_verdict(), json_output=args.json)
+        return 0
+
+    try:
+        verdict = judge_video_files(
+            Path(args.original),
+            Path(args.candidate),
+            ffmpeg_executable=ffmpeg,
+        )
+    except MediaAnalysisError as error:
+        print(f"content-id: error: {error}", file=sys.stderr)
+        return 1
+
+    _emit_judge(verdict, json_output=args.json)
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the content-id argument parser.
 
@@ -129,6 +185,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="print the result as a single JSON object",
     )
     check_parser.set_defaults(handler=_run_check)
+    judge_parser = subparsers.add_parser("judge", help="produce a structured Content ID verdict")
+    judge_parser.add_argument("--original", required=True, help="path to the original video")
+    judge_parser.add_argument("--candidate", required=True, help="path to the candidate video")
+    judge_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print the verdict as a single JSON object",
+    )
+    judge_parser.set_defaults(handler=_run_judge)
     return parser
 
 
